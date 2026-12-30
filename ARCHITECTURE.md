@@ -92,6 +92,15 @@ model 子模組 → model 與必要的 model 子模組
 
 A：同幀優先順序保留，公平性調整不在本輪；不能由現有順序推定一定公平或一定不公平。
 
+#### MB 手部曲面攔網
+
+使用者確認的目標是讓 D／← 平打擦過指尖後更容易飛出攔網方底線。只有 HANDS_EXTENDED 使用曲面，舉手及縮手的頭部圓框、計次、反彈速率設定與實際落地才判 TOUCH OUT 的規則維持原樣。此階段未加入 S／↓ 傾斜操作。
+
+- `Team` 的 `BLOCK_HITBOX_CURVATURE` 為手掌中段偏移量（像素），正值朝對手凸出、負值內凹。`BLOCK_HITBOX_TIP_CURVATURE` 為指尖往己方收回的像素數，`BLOCK_HITBOX_TIP_RATIO` 控制指尖彎曲範圍。兩個偏移量都設為 0 即為直掌，兩端仍為圓形。
+- `BlockHitBox` 依尺寸與角度建立不可變的 `BlockSurface`，以等寬線段及圓端逼近曲面。正式判定、AI 的 `ReboundForecast` 和 F3 除錯顯示共用中心線及寬度。藍方使用鏡像，Client 只依權威動作顯示，無須新增 UDP 欄位。
+- 連續可攔且球自由飛行時，依球與手的相對位移找幀內最早接觸。剛伸手、過網才解除攔網限制、碰網或同幀已有觸球時，只查當下重疊。`BlockReflection.reflectHand` 依接觸法線反彈，圓端依位置及入射方向減少法線分量，再恢復既定總速率。所有來球共用此規則，沒有按球路抽取出界結果。
+- `BlockReflectionTest` 驗證曲率、掃掠、分離及速率，`GameplayFlowTest` 驗證碰撞階段和除錯圖，`AiTacticalChoiceTest` 以兩側上升與接近最高點的平打驗證一次擦手、預估落點與實際出界得分。
+
 ### 6.2 網路
 
 `GameClient → UDP 輸入 → ServerPlayerSlot → GameServer.updateOneTick → 共用 GameModel → 可靠事件／WorldSnapshot → GameClient → RenderFrame`。

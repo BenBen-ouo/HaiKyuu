@@ -55,6 +55,10 @@ public class RallyContactHandler {
     }
 
     public void collideTeam(Team team, boolean redSide, TeamInput input) {
+        collideTeam(team, redSide, input, false);
+    }
+
+    public void collideTeam(Team team, boolean redSide, TeamInput input, boolean sweepHands) {
         int hitCount = model.getHitCount(redSide);
         Player lastHitter = model.getLastHitter(redSide);
 
@@ -75,7 +79,7 @@ public class RallyContactHandler {
                     player
             );
 
-            if (tryBlockRebound(player)) {
+            if (tryBlockRebound(player, sweepHands)) {
                 break;
             }
 
@@ -227,7 +231,7 @@ public class RallyContactHandler {
         return redSide ? spinSpeed : -spinSpeed;
     }
 
-    private boolean tryBlockRebound(Player player) {
+    private boolean tryBlockRebound(Player player, boolean sweepHands) {
         if (!(player instanceof QuickAttacker blocker)) {
             return false;
         }
@@ -238,12 +242,24 @@ public class RallyContactHandler {
             return false;
         }
 
-        if (!blockBox.intersectsBall(model.ball)) {
-            return false;
+        var ball = model.ball;
+        BallTrajectory.Velocity reflected;
+        if (blockBox == blocker.blockHitBox) {
+            var contact = blocker.blockHitBox.contact(ball, sweepHands ? ball.vx - blocker.vx : 0,
+                    sweepHands ? ball.vy - blocker.vy : 0);
+            if (contact == null) return false;
+            ball.x = blockBox.getCenterX() + contact.x();
+            ball.y = blockBox.getCenterY() + contact.y();
+            reflected = BlockReflection.reflectHand(ball.vx, ball.vy, contact);
+        } else {
+            if (!blockBox.intersectsBall(ball)) return false;
+            pushBallOutsideHitBox(blockBox);
+            reflected = BlockReflection.reflect(ball.vx, ball.vy,
+                    ball.x - blockBox.getCenterX(), ball.y - blockBox.getCenterY(),
+                    SideRules.directionTowardOpponent(blocker.redSide), GameConfig.BLOCK_HEAD_BOUNCE, 0);
         }
-
-        pushBallOutsideHitBox(blockBox);
-        reflectBallFromBlock(blocker, blockBox);
+        ball.vx = reflected.x();
+        ball.vy = reflected.y();
 
         // 攔網屬於高旋轉碰球，保留 attack_way 的高速落地旋轉。
         model.ball.useFastFloorBounceSpin();
@@ -371,17 +387,6 @@ public class RallyContactHandler {
 
         model.ball.x += dx / length * BALL_UNSTUCK_DISTANCE;
         model.ball.y += dy / length * BALL_UNSTUCK_DISTANCE;
-    }
-
-    private void reflectBallFromBlock(QuickAttacker blocker, HitBox box) {
-        double bounce = box == blocker.headBlockHitBox
-                ? GameConfig.BLOCK_HEAD_BOUNCE : GameConfig.BLOCK_HITBOX_BOUNCE;
-        var reflected = BlockReflection.reflect(model.ball.vx, model.ball.vy,
-                model.ball.x - box.getCenterX(), model.ball.y - box.getCenterY(),
-                SideRules.directionTowardOpponent(blocker.redSide), bounce,
-                box == blocker.headBlockHitBox ? 0 : GameConfig.BLOCK_HITBOX_MIN_REBOUND_SPEED);
-        model.ball.vx = reflected.x();
-        model.ball.vy = reflected.y();
     }
 
     private void setBallVelocity(BallTarget target, boolean thirdTouch) {
