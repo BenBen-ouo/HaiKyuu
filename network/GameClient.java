@@ -38,7 +38,6 @@ public final class GameClient implements NetworkView {
     private final ConcurrentLinkedQueue<UdpCodec.Decoded> incoming = new ConcurrentLinkedQueue<>();
     private record ReceivedWorld(UdpCodec.WorldSnapshotFrame frame, long arrivedAtNanos) {}
     private final AtomicReference<ReceivedWorld> latestWorldSnapshot = new AtomicReference<>();
-    private final SnapshotTiming snapshotTiming = new SnapshotTiming(TimingDiagnostics::record);
     private final AtomicReference<String> receiveFailure = new AtomicReference<>();
     private final Thread receiveThread;
     private final ScheduledExecutorService controlRetryExecutor = Executors.newSingleThreadScheduledExecutor(task -> {
@@ -116,6 +115,7 @@ public final class GameClient implements NetworkView {
 
         if (!assigned) {
             if (nanoTime.getAsLong() - connectionStartedNanos > SERVER_TIMEOUT_NANOS) {
+                TimingDiagnostics.record("connect timeout");
                 endLocally("連線建立逾時，請確認主機位址與 Server 狀態。");
                 return;
             }
@@ -140,6 +140,7 @@ public final class GameClient implements NetworkView {
         playerRenderCorrection.advance();
 
         if (nanoTime.getAsLong() - lastServerPacketNanos > SERVER_TIMEOUT_NANOS) {
+            TimingDiagnostics.record("server timeout");
             endLocally(pendingAbortMessage != null
                     ? pendingAbortMessage : GameServer.CLIENT_TIMEOUT_MESSAGE);
         }
@@ -151,8 +152,9 @@ public final class GameClient implements NetworkView {
                 ClientTransport.Received received = transport.receive();
                 UdpCodec.Decoded decoded = received.decoded();
                 if (decoded instanceof UdpCodec.WorldSnapshotFrame snapshot) {
-                    if (isOwnToken(snapshot.token)) {
-                        snapshotTiming.received(snapshot.snapshotSequence, snapshot.serverTick, received.arrivedAtNanos());
+                    TimingStats stats = TimingDiagnostics.stats();
+                    if (stats != null && isOwnToken(snapshot.token)) {
+                        stats.received(snapshot.snapshotSequence, snapshot.serverTick, received.arrivedAtNanos());
                     }
                     // 即時快照只需要最新一份，避免畫面停頓後逐一補跑舊位置。
                     latestWorldSnapshot.accumulateAndGet(new ReceivedWorld(snapshot, received.arrivedAtNanos()),
@@ -259,7 +261,7 @@ public final class GameClient implements NetworkView {
     }
 
     private void applyOrderedEvent(UdpCodec.Event event) {
-        long eventStarted = nanoTime.getAsLong();
+        long eventStarted = TimingDiagnostics.beginDetail();
         double previousBallX = renderModel.ball.x;
         double previousBallY = renderModel.ball.y;
         PlayerVisualPositions playersBefore = captureVisiblePlayers();
@@ -301,9 +303,6 @@ public final class GameClient implements NetworkView {
             remotePlayerInterpolator.reset();
             observeRemotePlayers(event.state.redTeam, event.state.blueTeam, event.serverTick);
             restoreNewerWorldMotion(event.serverTick);
-            if (event.type == Packet.EventType.RECEPTION) {
-                TimingDiagnostics.recordIfSlow("reception event", eventStarted, 10);
-            }
             return;
         }
         clearSpikeTrailIfLargeCorrection(previousBallX, previousBallY);
@@ -311,7 +310,7 @@ public final class GameClient implements NetworkView {
         observeRemotePlayers(event.state.redTeam, event.state.blueTeam, event.serverTick);
         restoreNewerWorldMotion(event.serverTick);
         if (event.type == Packet.EventType.RECEPTION) {
-            TimingDiagnostics.recordIfSlow("reception event", eventStarted, 10);
+            TimingDiagnostics.end(TimingDiagnostics.Metric.RECEPTION, eventStarted);
         }
     }
 
@@ -319,13 +318,16 @@ public final class GameClient implements NetworkView {
         UdpCodec.WorldSnapshotFrame frame = received.frame();
         UdpCodec.WorldSnapshotFrame ready = snapshotInbox.offer(frame, lastCollisionRevision);
         if (ready != null) {
-            snapshotTiming.applied(ready.snapshotSequence, ready.serverTick, received.arrivedAtNanos(), System.nanoTime());
+            TimingStats stats = TimingDiagnostics.stats();
+            if (stats != null) {
+                stats.applied(ready.snapshotSequence, ready.serverTick, received.arrivedAtNanos(), System.nanoTime());
+            }
             applyWorldSnapshot(ready);
         }
     }
 
     private void applyWorldSnapshot(UdpCodec.WorldSnapshotFrame frame) {
-        long applyStarted = System.nanoTime();
+        long applyStarted = TimingDiagnostics.beginDetail();
         double previousBallX = renderModel.ball.x;
         double previousBallY = renderModel.ball.y;
         PlayerVisualPositions playersBefore = captureVisiblePlayers();
@@ -341,7 +343,7 @@ public final class GameClient implements NetworkView {
         scheduleOwnPlayerCorrections(playersBefore, frame.snapshot.redTeam, frame.snapshot.blueTeam);
         observeRemotePlayers(frame.snapshot.redTeam, frame.snapshot.blueTeam, frame.serverTick);
         lastAppliedWorldSnapshot = frame;
-        TimingDiagnostics.recordIfSlow("snapshot apply work", applyStarted, 10);
+        TimingDiagnostics.end(TimingDiagnostics.Metric.APPLY_WORK, applyStarted);
     }
 
     private void restoreNewerWorldMotion(int eventServerTick) {
@@ -445,10 +447,12 @@ public final class GameClient implements NetworkView {
         long now = nanoTime.getAsLong();
         for (PendingControl control : pending) {
             if (now - control.firstSentNanos >= CONTROL_ACK_TIMEOUT_NANOS) {
+                TimingDiagnostics.record("control timeout");
                 endLocally("重設控制確認逾時，連線已中止。");
                 return;
             }
             if (now - control.lastSentNanos >= CONTROL_RESEND_INTERVAL_NANOS) {
+                TimingDiagnostics.count(TimingDiagnostics.Counter.CONTROL_RETRY);
                 sendPendingControl(control);
             }
         }
@@ -500,6 +504,7 @@ public final class GameClient implements NetworkView {
 
     private void resendHelloIfNeeded() {
         if (nanoTime.getAsLong() - lastHelloNanos >= HELLO_INTERVAL_NANOS) {
+            TimingDiagnostics.count(TimingDiagnostics.Counter.HELLO_RETRY);
             sendHello();
         }
     }

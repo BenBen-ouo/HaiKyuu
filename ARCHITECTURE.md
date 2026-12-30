@@ -133,7 +133,7 @@ codec 拒絕無效事件／控制、非有限或超範圍物理資料、非法�
 | Server 迴圈 | 權威 tick、HELLO／WELCOME、控制、事件與世界快照。 |
 | 網路接收執行緒 | 接收及分類封包；不執行角色／球的更新。 |
 | 重送排程器 | 可靠事件或控制重送與期限；關閉時停止。 |
-| 診斷執行緒 | 程序共用背景 writer；不是每場對局的新服務，故障停用且清空。 |
+| 診斷執行緒 | 啟用時由程序共用一個背景 writer，負責摘要、重要事件與檔案輪替。寫入失敗即停用。 |
 
 FixedTickSchedule 限制補跑，不放大物理步長。更新失敗明確回報並釋放相關資源；長時間運行與 OS／真實網路極端故障仍需實測。
 
@@ -147,23 +147,32 @@ FixedTickSchedule 限制補跑，不放大物理步長。更新失敗明確回�
 - Server 用 session token、地址與埠識別對局端點，不是帳號認證或 TLS。
 - 網路技術失敗中止對局，不當作得分；建立連線與等待期間失聯也會逾時，Server 持續回應時可繼續等對手。
 - codec 無效資料回傳 null；不替換為其他有效事件。AssetLoader 的缺圖回退行為保留。
-- TimingDiagnostics 提供入口，DiagnosticLog 擁有有界佇列、writer 及故障停用；磁碟寫入及滿載回報不在遊戲更新執行緒執行。
-- 診斷 schema=2 的檔頭包含遊戲版本、JDK、可用處理器數及最大 heap，不包含 IP 或按鍵。UdpClientTransport 在 socket.receive 返回後、解碼前帶入單調時鐘時間；不可將它當成網卡硬體到包時間。ReceivedWorld 保留時間與同一份不可變快照一起交給更新執行緒；SnapshotTiming 只記錄，不介入快照接受、排序、頻率或模型狀態。
 
-| schema=2 紀錄 | 意義與門檻 |
+### 效能診斷（schema=3）
+
+模式與設定位置見 [README](README.md#卡頓診斷)。`TimingDiagnostics` 啟動共用診斷，房主的 Server 與 Client 合寫 `timing-host-*.log`。其他角色為 `client`、`server`、`local`、`ai`。關閉模式不啟動 writer。檔頭包含角色、模式、版本、JDK、處理器數及最大 heap。紀錄不包含玩家按鍵、IP 或 session token。
+
+`TimingStats` 在短鎖內記錄數值，`DiagnosticLog` 每 10 秒取走一個區間，再於背景排序和寫入。即使快照中斷也會按時輸出。每個項目合併成一行，包含次數、平均、P95、最大值與達門檻次數。P95 使用最近 2048 筆的最近秩，其他統計涵蓋整個區間。耗時包含執行緒排程及 GC 等待。
+
+| 摘要欄位 | 判讀方式 |
 | --- | --- |
-| `snapshot receive gap` | 有效 WorldSnapshot 封包的應用層接收間隔，至少 50 ms；附快照序號及 serverTick |
-| `snapshot apply gap` | 不同新序號真正套用的間隔，至少 50 ms；重套舊快照不重設時間 |
-| `snapshot receive-to-apply` | 該份快照從接收到開始套用的等待，至少 25 ms，包含解碼與排程等待 |
-| `snapshot apply work` | 套用球、角色、接觸狀態及視覺校正的工作耗時，至少 10 ms |
-| `snapshot counts` | 約每 5 秒套用新快照時記錄累計 received／applied；兩者差異也可能來自正常的 latest-only 合併，不代表丟包 |
-| `udp decode` | 接收後解碼耗時，至少 5 ms |
-| `client controller update`／`render snapshot capture` | 模型／輸入更新與建立不可變畫面快照，分別至少 10 ms |
-| `paint background`／`paint court`／`paint players`／`paint ball`／`paint effects`／`paint HUD`／`paint overlay` | Swing 背景、球場、角色、球、特效、比分與提示、連線提示，各階段至少 5 ms |
-| `asset load 檔名` | 圖片首次讀取／解碼／格式轉換，至少 5 ms；快取命中不另記 |
+| `TPS`、`serverTPS`、`paintFPS` | 每秒完成的遊戲更新、Server tick 與 Swing 繪圖次數。無法從 Swing 直接取得螢幕實際顯示率。 |
+| `update`、`server tick`、`paint` | 每次完整工作的耗時，慢幀門檻為一個遊戲 tick。 |
+| `paint gap`、`frame wait` | 兩次繪圖開始時間的間隔（1.5 tick），以及快照發布至 EDT 首次取用的等待（1 tick）。同一畫面重繪不重複計等待，未繪製的快照不取樣。 |
+| `update late`、`server late`、`*_CATCH_UP` | 更新開始時落後期限的時間（25 ms），以及補跑達上限次數。 |
+| `received`、`applied` | 本區間收到的有效本局快照及開始套用的新快照數。只取最新一份、重複及過期資料都可能造成差異。 |
+| `sequenceGaps`、`outOfOrder`、`repeatedHighest` | 從第一份快照起，分別統計超過歷來最高序號時跳過的號碼數、低於最高序號的到達次數、等於最高序號的次數。遲到不回扣缺口，舊序號也可能是重複封包。這些數據不能推算真實丟包率。 |
+| `snapshot receive gap`、`snapshot apply gap` | 收包間隔與不同新快照開始套用的間隔（50 ms）。峰值附序號及 Server tick，重套舊位置不重設基準。 |
+| `snapshot receive-to-apply` | 從 `socket.receive` 返回至開始套用（25 ms），包含解碼和排程等待。接收時間由 `UdpClientTransport` 取樣，隨 `ReceivedWorld` 傳遞。 |
+| `receiveAgeMs`、`applyAgeMs` | 摘要時距上次收包或套用的時間，第一次取樣後才有值。 |
+| `HELLO_RETRY`、`CONTROL_RETRY`、`EVENT_RETRY`、`ABORT_RETRY` | 連線、控制、可靠事件與中止通知的重送嘗試次數，零次省略。Server 合計雙方。 |
 
-舊 `client paint`（至少 25 ms）、更新迴圈與 Server 超時仍保留。以上都是 wall-clock 耗時，不等於純 CPU 工作；GC／排程暫停也可能包含在其中，單方紀錄仍不足以斷定線路丟包或 Server 原因。NetworkSyncTest 驗證收包正常但套用延遲、真正收包間隔、接收後等待、重套舊快照及累計統計；基本測試不建立真實 socket。
-- 連線診斷自動啟用，紀錄在啟動工作目錄的 `diagnostics/`：根目錄 VBS 啟動時在專案根目錄，直接開 EXE 時通常在 `release/HaiKyuu/`。GUI 房主的 Server／Client 共寫 `timing-host-*.log`，訪客使用 `timing-client-*.log`，獨立 Server 使用 `timing-server-*.log`。回報卡頓時提供發生時間及對應檔案；內容記錄更新、繪圖、接球事件超時與快照中斷，不記玩家按鍵或 IP。
+詳細模式另計 Server 模型更新（25 ms）、Controller、畫面快照擷取、接球事件與快照套用（10 ms），以及 UDP 解碼、首次素材讀取與各繪圖階段（5 ms）。分段可能包含在總時間內，不能相加計算卡頓次數。診斷不改封包、快照接受規則、重送或遊戲時序。
+
+- `DiagnosticLog` 僅將重要事件放入有界佇列，滿載記錄 `droppedEvents`。正常結束由 JVM shutdown hook 通知背景執行緒排清並寫出最後區間及累計次數，最多等待 2 秒。強制終止或磁碟故障可能遺失最後資料。
+- `DiagnosticFiles` 按 UTF-8 位元組計算，整批輪替。跨程序目錄鎖保護容量檢查與寫入，檔案鎖保護使用中的紀錄。只清理符合新版名稱、檔頭且未鎖定的一般檔案。舊版本沒有檔案鎖，保留並排除於配額外。空間不足且無法安全清理時停用診斷。
+- `NetworkSyncTest` 驗證收包與套用、跳號和亂序、無新快照時的等待、重送、模式、百分位數、輪替、滿載、故障停用與關閉。
+
 - 發行替換由 ReleaseReplacement.ps1 管理資料夾與 ZIP 回復；保留未完成標記，阻止下次清掉尚待恢復的產物。
 
 ## 10. 架構驗證

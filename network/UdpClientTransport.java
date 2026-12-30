@@ -31,7 +31,10 @@ final class UdpClientTransport implements ClientTransport {
         long arrivedAt = System.nanoTime();
         UdpCodec.Decoded decoded = endpoint.equals(packet.getSocketAddress())
                 ? UdpCodec.decode(packet.getData(), packet.getLength()) : null;
-        TimingDiagnostics.recordIfSlow("udp decode", arrivedAt, 5);
+        TimingStats stats = TimingDiagnostics.stats();
+        if (stats != null && stats.detailed) {
+            stats.sample(TimingDiagnostics.Metric.DECODE, System.nanoTime() - arrivedAt);
+        }
         return new Received(decoded, arrivedAt);
     }
 

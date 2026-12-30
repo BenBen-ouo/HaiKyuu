@@ -2,6 +2,10 @@ package network;
 
 import java.net.InetAddress;
 import java.net.SocketException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import network.TimingDiagnostics.Metric;
+import network.TimingDiagnostics.Mode;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashSet;
@@ -46,6 +50,9 @@ public final class NetworkSyncTest {
         testConnectionTimeouts();
         testDiagnosticFailureDisablesQueue();
         testSnapshotArrivalAndApplyTiming();
+        testDiagnosticOutput();
+        testDiagnosticRotation();
+        testDiagnosticBacklog();
         testServerCloseBeforeRun();
         if (args.length > 0 && "loopback".equals(args[0])) {
             testLocalLoopback();
@@ -793,15 +800,14 @@ public final class NetworkSyncTest {
     private static void testDiagnosticFailureDisablesQueue() throws Exception {
         var messages = new java.util.concurrent.atomic.AtomicInteger();
         var closed = new java.util.concurrent.atomic.AtomicBoolean();
-        java.io.Writer failedWriter = new java.io.Writer() {
-            @Override public void write(char[] chars, int start, int length) throws java.io.IOException {
+        DiagnosticLog.Sink failedWriter = new DiagnosticLog.Sink() {
+            @Override public void write(String block) throws java.io.IOException {
                 throw new java.io.IOException("test failure");
             }
-            @Override public void flush() {}
             @Override public void close() { closed.set(true); }
         };
-        try (DiagnosticLog log = new DiagnosticLog(new java.io.BufferedWriter(failedWriter),
-                message -> messages.incrementAndGet())) {
+        try (DiagnosticLog log = new DiagnosticLog(failedWriter,
+                message -> messages.incrementAndGet(), new TimingStats(Mode.SUMMARY, System.nanoTime()))) {
             log.record("fail");
             long deadline = System.nanoTime() + 2_000_000_000L;
             while (log.isAvailable() && System.nanoTime() < deadline) Thread.sleep(1);
@@ -925,33 +931,153 @@ public final class NetworkSyncTest {
         check(condition.getAsBoolean(), "Client 在期限內處理注入的資料");
     }
 
-    /** 不建立 socket；保留阻塞接收、封包編碼及關閉解除阻塞的實際傳輸語意。 */
     private static void testSnapshotArrivalAndApplyTiming() {
-        var messages = new java.util.ArrayList<String>();
-        var timing = new SnapshotTiming(messages::add);
+        var timing = new TimingStats(Mode.SUMMARY, 0);
         timing.received(1, 100, 1_000_000);
         timing.applied(1, 100, 1_000_000, 5_000_000);
         timing.received(2, 101, 17_000_000);
         timing.received(3, 102, 34_000_000);
         timing.applied(3, 102, 34_000_000, 100_000_000);
-        check(messages.stream().noneMatch(s -> s.startsWith("snapshot receive gap")),
-                "封包持續抵達時，不將更新延遲誤報成收包間隔");
-        check(messages.stream().anyMatch(s -> s.startsWith("snapshot apply gap 95.00"))
-                        && messages.stream().anyMatch(s -> s.startsWith("snapshot receive-to-apply 66.00")),
-                "套用間隔與接收後等待分別記錄");
-        int beforeRestore = messages.size();
         timing.applied(3, 102, 34_000_000, 150_000_000);
-        check(messages.size() == beforeRestore, "同一快照恢復位置不重設新快照診斷");
+        String first = timing.take(151_000_000).format(false);
+        check(first.contains("snapshot receive gap count=2") && first.contains("maxMs=17.00 slow=0"),
+                "收包正常，不能將更新延遲誤報成收包間隔");
+        check(first.contains("snapshot apply gap count=1 avgMs=95.00")
+                        && first.contains("maxMs=66.00 slow=1 peakSequence=3 serverTick=102"),
+                "套用間隔與等待分開，重套同一份位置不重設時間");
         timing.received(4, 103, 200_000_000);
         timing.applied(4, 103, 200_000_000, 201_000_000);
-        check(messages.stream().anyMatch(s -> s.startsWith("snapshot receive gap 166.00")),
-                "真正的收包間隔有獨立紀錄");
+        String next = timing.take(300_000_000).format(false);
+        check(next.contains("snapshot receive gap count=1 avgMs=166.00")
+                        && next.contains("snapshot apply gap count=1 avgMs=101.00"),
+                "跨摘要仍保留真正的收包與套用間隔");
         timing.received(5, 104, 5_100_000_000L);
         timing.applied(5, 104, 5_100_000_000L, 5_101_000_000L);
-        check(messages.stream().anyMatch(s -> s.contains("received=5 applied=4")),
-                "定期計數能辨識收到但被較新快照取代的更新");
+        check(timing.take(5_200_000_000L).format(true).contains("received=5 applied=4"),
+                "累計數量保留 latest-only 合併差異");
+        timing.received(8, 107, 5_210_000_000L);
+        timing.received(7, 106, 5_220_000_000L);
+        timing.received(8, 107, 5_230_000_000L);
+        check(timing.take(6_230_000_000L).format(false).contains(
+                "sequenceGaps=2 outOfOrder=1 repeatedHighest=1 receiveAgeMs=1000.00"),
+                "跳號、較舊序號與重複最高序號分開統計");
+        check(timing.take(7_230_000_000L).format(false).contains("receiveAgeMs=2000.00"),
+                "沒有下一個封包仍可看出中斷時間");
     }
 
+    private static Path diagnosticTestRoot() throws Exception {
+        return Files.createTempDirectory(Files.createDirectories(Path.of("build")), "timing-test-");
+    }
+
+    private static void testDiagnosticOutput() throws Exception {
+        Path root = diagnosticTestRoot();
+        Path config = root.resolve("diagnostics.properties");
+        Path logs = root.resolve("diagnostics");
+        check(TimingDiagnostics.readMode(config, "host") == Mode.SUMMARY
+                && TimingDiagnostics.readMode(config, "server") == Mode.SUMMARY
+                && TimingDiagnostics.readMode(config, "ai") == Mode.OFF, "各模式的診斷預設值");
+        TimingDiagnostics.start(root, "local");
+        check(TimingDiagnostics.stats() == null && !Files.exists(logs), "OFF 不建立診斷檔");
+        Files.writeString(config, "\uFEFFlocal=DETAILED\nnetwork=OFF\n");
+        check(TimingDiagnostics.readMode(config, "client") == Mode.OFF, "可關閉網路診斷");
+        try {
+            TimingDiagnostics.start(root, "ai");
+            check(TimingDiagnostics.beginDetail() != 0, "本地可手動開啟詳細診斷");
+            for (int i = 1; i <= 20; i++) TimingDiagnostics.sample(Metric.PAINT, i * 1_000_000L);
+            long tickNanos = 1_000_000_000L / model.GameConfig.TICKS_PER_SECOND;
+            TimingDiagnostics.sample(Metric.PAINT_GAP, tickNanos + 1);
+            TimingDiagnostics.sample(Metric.PAINT_GAP, tickNanos * 2);
+            TimingDiagnostics.record("test event");
+        } finally {
+            TimingDiagnostics.close();
+            TimingDiagnostics.close();
+        }
+        String output;
+        try (var files = Files.newDirectoryStream(logs, "timing-ai-*.log")) {
+            output = Files.readString(files.iterator().next());
+        }
+        check(output.contains("test event") && output.contains("final seconds=")
+                        && output.contains("paintFPS=") && output.contains("paints=20")
+                        && output.contains("paint count=20 avgMs=10.50 p95Ms=19.00 maxMs=20.00")
+                        && output.indexOf("paint count=") == output.lastIndexOf("paint count="),
+                "相同項目合併，P95 採最近秩，關閉時排清事件與摘要");
+        check(output.lines().anyMatch(line -> line.contains("paint gap count=2") && line.endsWith("slow=1")),
+                "略高於一幀的排程誤差不算長間隔，跨兩幀則計入");
+        Files.writeString(config, "network=SUMMARY\n");
+        try {
+            TimingDiagnostics.start(root, "client");
+            check(TimingDiagnostics.beginDetail() == 0 && TimingDiagnostics.begin() != 0, "摘要跳過詳細計時");
+            var clock = new java.util.concurrent.atomic.AtomicLong();
+            try (GameClient client = new GameClient(new GameModel(), "memory", new MemoryTransport(), clock::get)) {
+                clock.set(500_000_000L);
+                client.update(new TeamInput(), false, false);
+            }
+        } finally {
+            TimingDiagnostics.close();
+        }
+        try (var files = Files.newDirectoryStream(logs, "timing-client-*.log")) {
+            String clientLog = Files.readString(files.iterator().next());
+            check(clientLog.contains("HELLO_RETRY=1") && !clientLog.contains("memory"),
+                    "重送統計排除首次發送及端點");
+        }
+        check(Thread.getAllStackTraces().keySet().stream().noneMatch(t -> t.getName().equals("haikyuu-timing-log")
+                && t.isAlive()), "診斷執行緒已結束");
+    }
+
+    private static void testDiagnosticRotation() throws Exception {
+        Path root = diagnosticTestRoot();
+        Path unrelated = root.resolve("timing-client-20261201-010000-" + java.util.UUID.randomUUID() + ".log");
+        Files.writeString(unrelated, "keep this");
+        String block = "測".repeat(100);
+        try (var active = new DiagnosticFiles(root, "host", Mode.SUMMARY, 520, 1040);
+             var rotating = new DiagnosticFiles(root, "client", Mode.SUMMARY, 520, 1040)) {
+            active.write(block);
+            for (int i = 0; i < 5; i++) rotating.write(block + i);
+            long total = 0;
+            int count = 0;
+            try (var files = Files.newDirectoryStream(root, "timing-*.log")) {
+                for (Path file : files) {
+                    if (file.equals(unrelated)) continue;
+                    long bytes = Files.size(file);
+                    String log = Files.readString(file);
+                    check(bytes <= 520 && log.contains("schema=3") && log.contains(block), "按 UTF-8 位元組輪替並重寫檔頭");
+                    check(log.contains("role=host") || log.contains(block + 4), "保護寫入中的舊檔，保留最新紀錄");
+                    total += bytes;
+                    count++;
+                }
+            }
+            check(count == 2 && total <= 1040 && Files.readString(unrelated).equals("keep this"),
+                    "僅清理遊戲產生的已關閉檔案");
+        }
+    }
+
+    private static void testDiagnosticBacklog() throws Exception {
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var output = new StringBuilder();
+        var sink = new DiagnosticLog.Sink() {
+            public void write(String block) throws java.io.IOException {
+                started.countDown();
+                try {
+                    if (!release.await(3, java.util.concurrent.TimeUnit.SECONDS)) throw new java.io.IOException("test timeout");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException(e);
+                }
+                output.append(block);
+            }
+            public void close() {}
+        };
+        try (var log = new DiagnosticLog(sink, System.err::println, new TimingStats(Mode.SUMMARY, System.nanoTime()))) {
+            check(started.await(2, java.util.concurrent.TimeUnit.SECONDS), "啟動背景寫入");
+            for (int i = 0; i < 10_000; i++) log.record("event");
+            release.countDown();
+        }
+        check(output.toString().contains("droppedEvents=") && output.toString().contains("final seconds="),
+                "滿載不等待磁碟，統計捨棄數量並完成收尾");
+    }
+
+    /** 不建立 socket；保留阻塞接收、封包編碼及關閉解除阻塞的實際傳輸語意。 */
     private static final class MemoryTransport implements ClientTransport {
         private final Deque<UdpCodec.Decoded> incoming = new ArrayDeque<>();
         private boolean closed;
