@@ -20,6 +20,9 @@ import network.TimingDiagnostics;
 public class GameRenderer {
     private static final Color NET_HITBOX_FILL = new Color(40, 210, 90, 70);
     private static final Color NET_HITBOX_STROKE = new Color(0, 135, 55);
+    private static final BasicStroke NET_HITBOX_OUTLINE = new BasicStroke(2);
+    private RenderFrame.Net debugNet;
+    private Area debugNetShape;
 
     private final AssetLoader assets = new AssetLoader();
     private final CourtRenderer courtRenderer = new CourtRenderer();
@@ -32,6 +35,7 @@ public class GameRenderer {
     /** GamePanel 建構時、顯示視窗與啟動更新迴圈前呼叫；不改變對局或可見畫面。 */
     public void prepareForFirstFrame() {
         if (resourcesPrepared) return;
+        AssetLoader.preloadGameImages();
         BufferedImage image = new BufferedImage(GameConfig.SCREEN_WIDTH, GameConfig.SCREEN_HEIGHT,
                 BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = image.createGraphics();
@@ -122,17 +126,20 @@ public class GameRenderer {
 
         Graphics2D debugGraphics = (Graphics2D) g.create();
         try {
-            double radius = box.topRadius();
-            Area shape = new Area(new Rectangle2D.Double(box.x(), box.y() + radius,
-                    box.width(), box.height() - radius));
-            shape.add(new Area(new Ellipse2D.Double(box.x() + box.width() / 2 - radius,
-                    box.y(), radius * 2, radius * 2)));
+            if (!box.equals(debugNet)) {
+                double radius = box.topRadius();
+                debugNetShape = new Area(new Rectangle2D.Double(box.x(), box.y() + radius,
+                        box.width(), box.height() - radius));
+                debugNetShape.add(new Area(new Ellipse2D.Double(box.x() + box.width() / 2 - radius,
+                        box.y(), radius * 2, radius * 2)));
+                debugNet = box;
+            }
             debugGraphics.setColor(NET_HITBOX_FILL);
-            debugGraphics.fill(shape);
+            debugGraphics.fill(debugNetShape);
 
             debugGraphics.setColor(NET_HITBOX_STROKE);
-            debugGraphics.setStroke(new BasicStroke(2));
-            debugGraphics.draw(shape);
+            debugGraphics.setStroke(NET_HITBOX_OUTLINE);
+            debugGraphics.draw(debugNetShape);
         } finally {
             debugGraphics.dispose();
         }

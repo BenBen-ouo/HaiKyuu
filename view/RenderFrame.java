@@ -31,10 +31,14 @@ public record RenderFrame(
         }
         players.add(capturePlayer(model.redTeam.backPlayer, network, false));
         players.add(capturePlayer(model.blueTeam.backPlayer, network, false));
-        List<TrailPoint> trail = model.spikeEffect.getTrailPoints().stream()
-                .map(point -> new TrailPoint(point.x, point.y, point.remainingFrames, point.maxFrames, point.isRedTeam))
-                .toList();
-        List<Smoke> smoke = model.spikeEffect.getSmokeParticles().stream().map(RenderFrame::captureSmoke).toList();
+        var points = model.spikeEffect.getTrailPoints();
+        List<TrailPoint> trail = points.isEmpty() ? List.of() : new ArrayList<>(points.size());
+        for (var point : points) {
+            trail.add(new TrailPoint(point.x, point.y, point.remainingFrames, point.maxFrames, point.isRedTeam));
+        }
+        var particles = model.spikeEffect.getSmokeParticles();
+        List<Smoke> smoke = particles.isEmpty() ? List.of() : new ArrayList<>(particles.size());
+        for (var particle : particles) smoke.add(captureSmoke(particle));
         var net = model.netHitBox;
         return new RenderFrame(players,
                 new BallImage(model.ball.x, model.ball.y, model.ball.radius, model.ball.rotationDegrees,

@@ -3,7 +3,11 @@ import controller.KeyboardController;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.event.KeyEvent;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.swing.JButton;
+import javax.swing.JComponent;
+import javax.swing.RepaintManager;
 import javax.swing.SwingUtilities;
 import model.GameModel;
 import model.ai.AiDifficulty;
@@ -16,7 +20,34 @@ public final class LocalPauseTest {
         testFrozenModelAndInputRelease();
         testFrozenAi();
         SwingUtilities.invokeAndWait(LocalPauseTest::testPauseButtons);
+        testPausedRepaints();
         System.out.println("LocalPauseTest passed");
+    }
+
+    private static void testPausedRepaints() throws Exception {
+        var game = new GameModel();
+        var controller = new GameController(game, new KeyboardController());
+        var panel = new GamePanel(game, controller);
+        var original = RepaintManager.currentManager(panel);
+        var repaint = new CountDownLatch(1);
+        var observer = new RepaintManager() {
+            @Override
+            public void addDirtyRegion(JComponent component, int x, int y, int width, int height) {
+                if (component == panel && !SwingUtilities.isEventDispatchThread()) repaint.countDown();
+                super.addDirtyRegion(component, x, y, width, height);
+            }
+        };
+        controller.setPaused(true);
+        SwingUtilities.invokeAndWait(() -> RepaintManager.setCurrentManager(observer));
+        try {
+            panel.startGameLoop();
+            check(!repaint.await(150, TimeUnit.MILLISECONDS), "暫停時遊戲迴圈不應反覆要求重繪");
+            controller.setPaused(false);
+            check(repaint.await(2, TimeUnit.SECONDS), "恢復後遊戲迴圈必須重新發布畫面");
+        } finally {
+            panel.stopGameLoop();
+            SwingUtilities.invokeAndWait(() -> RepaintManager.setCurrentManager(original));
+        }
     }
 
     private static void testFrozenModelAndInputRelease() {

@@ -18,6 +18,7 @@ import network.GameServer;
 import network.NetworkAddress;
 import network.NetworkView;
 import network.TimingDiagnostics;
+import view.AssetLoader;
 import view.GamePanel;
 import view.LauncherPanel;
 import view.MatchDisplay;
@@ -33,6 +34,7 @@ public class Main {
 
         SwingUtilities.invokeLater(() -> {
             MatchDisplay.prepareFonts();
+            AssetLoader.preloadGameImages();
             if (args.length > 0 && "local".equalsIgnoreCase(args[0])) {
                 startLocalGame();
             } else if (args.length > 0 && "practice".equalsIgnoreCase(args[0])) {

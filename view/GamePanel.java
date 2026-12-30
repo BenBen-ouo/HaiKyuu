@@ -115,16 +115,19 @@ public final class GamePanel extends JPanel {
                     TimingDiagnostics.record("client game loop late "
                             + String.format("%.2f", lateNanos / 1_000_000.0) + " ms");
                 }
-                long updateStarted = System.nanoTime();
-                controller.update();
-                if (networkView != null) TimingDiagnostics.recordIfSlow("client controller update", updateStarted, 10);
-                long captureStarted = System.nanoTime();
-                renderFrame = RenderFrame.capture(model, networkView);
-                if (networkView != null) TimingDiagnostics.recordIfSlow("render snapshot capture", captureStarted, 10);
-                if (networkView != null) {
-                    TimingDiagnostics.recordIfSlow("client update", updateStarted, 25);
+                // 暫停時保留最後一份快照。按鈕、視窗露出等 Swing 事件仍可要求重繪。
+                if (networkView != null || !controller.isPaused()) {
+                    long updateStarted = System.nanoTime();
+                    controller.update();
+                    if (networkView != null) TimingDiagnostics.recordIfSlow("client controller update", updateStarted, 10);
+                    long captureStarted = System.nanoTime();
+                    renderFrame = RenderFrame.capture(model, networkView);
+                    if (networkView != null) TimingDiagnostics.recordIfSlow("render snapshot capture", captureStarted, 10);
+                    if (networkView != null) {
+                        TimingDiagnostics.recordIfSlow("client update", updateStarted, 25);
+                    }
+                    repaint();
                 }
-                repaint();
 
                 if (schedule.completeTick(System.nanoTime())) {
                     TimingDiagnostics.record("client catch-up limit reached");

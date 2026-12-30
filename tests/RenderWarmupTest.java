@@ -6,6 +6,7 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.util.Arrays;
+import java.util.List;
 import javax.swing.SwingUtilities;
 import model.GameConfig;
 import model.GameModel;
@@ -49,7 +50,58 @@ public final class RenderWarmupTest {
             check(snapshot.equals(RenderFrame.capture(model, null)), "繪圖不得推進或修改模型");
             model.spikeEffect.clear(); model.transientMessageTimer = 0;
         }
+        checkSmokeRegions();
+        checkDebugNet(prepared, model);
         System.out.println("RenderWarmupTest passed");
+    }
+
+    private static void checkSmokeRegions() {
+        var renderer = new SpikeEffectRenderer();
+        var reference = new SpikeEffectRenderer();
+        var shape = List.of(1.4f, .6f, 1.3f, 1.1f, .9f, 1.2f);
+        var blob = new RenderFrame.SmokeBlob(-12.5f, 6.25f, 1.5f, 1.2f, 1.08f, shape);
+        // 兩個全透明角落粒子讓參考畫面涵蓋整幅畫布，避免把局部裁切結果當作預期值。
+        var invisible = new RenderFrame.SmokeBlob(0, 0, 1, 0, 0, shape);
+        var start = new RenderFrame.Smoke(0, 0, 10, 1, 1, List.of(invisible));
+        var end = new RenderFrame.Smoke(GameConfig.SCREEN_WIDTH, GameConfig.SCREEN_HEIGHT,
+                10, 1, 1, List.of(invisible));
+        for (double x : new double[]{310.75, 325.5, -3, GameConfig.SCREEN_WIDTH + 12, -220, 310.75}) {
+            for (double y : new double[]{GameConfig.FLOOR_Y, .5, GameConfig.SCREEN_HEIGHT - .25}) {
+                var smoke = new RenderFrame.Smoke(x, y, 55, 32, 50, List.of(blob));
+                var expected = smokePixels(reference, List.of(start, smoke, end));
+                var actual = smokePixels(renderer, List.of(smoke));
+                check(Arrays.equals(expected, actual), "煙霧裁切或重用造成像素差異 " + x + ", " + y);
+                if (x == 310.75) check(Arrays.stream(actual).anyMatch(p -> p != 0), "可見煙霧不可遺失");
+                if (x == -220) check(Arrays.stream(actual).allMatch(p -> p == 0), "畫面外煙霧不可殘留");
+            }
+        }
+    }
+
+    private static int[] smokePixels(SpikeEffectRenderer renderer, List<RenderFrame.Smoke> smoke) {
+        var f = RenderFrame.capture(new GameModel(), null);
+        var frame = new RenderFrame(f.players(), f.ball(), f.trail(), smoke,
+                f.match(), f.net(), 0, false, null);
+        var result = image();
+        var g = result.createGraphics();
+        try {
+            hints(g);
+            renderer.draw(g, frame);
+        } finally { g.dispose(); }
+        return pixels(result);
+    }
+
+    private static void checkDebugNet(GameRenderer renderer, GameModel model) {
+        DebugSettings.setHitBoxesVisible(true);
+        try {
+            var before = pixels(render(renderer, model, true));
+            model.netHitBox.set(400, 370, 16, 200);
+            var changed = pixels(render(renderer, model, true));
+            check(!Arrays.equals(before, changed), "除錯網框必須跟著快照改變");
+            check(Arrays.equals(changed, pixels(render(new GameRenderer(), model, true))),
+                    "舊網框不得影響新幾何");
+        } finally {
+            DebugSettings.setHitBoxesVisible(false);
+        }
     }
     private static double elapsed(long started) { return (System.nanoTime() - started) / 1e6; }
     private static BufferedImage image() {
