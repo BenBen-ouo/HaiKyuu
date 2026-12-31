@@ -70,7 +70,7 @@ model 子模組 → model 與必要的 model 子模組
 - `assets/images/` 由 AssetLoader 優先從 JAR 載入，再回退開發目錄；圖片不再作為攔網碰撞階段的判斷來源。
 - GameConfig 是全域調參入口，Team 管理角色碰撞框，Renderer 管理外觀。起跳 Y 參數以 `*_JUMP_VELOCITY_Y` 命名，保留使用者原數值。
 - 發球／扣球的正值水平速率以 `HORIZONTAL_SPEED` 命名，帶符號垂直分量以 `VELOCITY_Y` 命名；ServeType 也分開描述速率與分量，沒有改數值或球路。
-- AppVersion 是遊戲／發行版本來源；UdpCodec 的協定版本是不同概念。遊戲版本讀取 AppVersion，協定版本為 12。
+- AppVersion 是遊戲／發行版本來源，UdpCodec 的協定版本為 13。
 - 建置／發行／診斷目錄由 .gitignore 排除；不提交 bundled runtime。
 - 沒有建立 Service、Repository、shared/common 或相容層空殼。
 - 實際角色與模型目前沒有對外繼承擴充入口；具體類別使用 final，Player 的建構責任限於角色 package。GamePanel 持有對局執行資源，明確拒絕序列化／反序列化，不以 transient 欄位假裝可還原對局。
@@ -266,9 +266,11 @@ AI 初版 JAR 曾以 `javac -Xlint:all -encoding UTF-8 -cp release/HaiKyuu/app/H
 
 - A：人類操作與 AI 均可在正常來回中，以 MB 扣擊尚未被本隊接起的貼網第一球；對方發球尚未正常接起前不開放。仍用原 MB 動作鍵起跳、放開後再按擊球，成功算第一次觸球並保留原扣球鎖定。保留使用者手動短發參數，本次不升版、不修改攔網角度或 TOUCH OUT 機制。
 - 依使用者確認，一般貼網送球可在球心仍在對場或正好位於網心時提前起跳。只有球心嚴格進入本場且與攻擊框重疊才可擊球。對方主動扣球優先攔網。空中不切換攻擊與攔網。
-- 依使用者確認，配球方已碰一或兩球時，只要 MB、WS 或後排仍能在球心過網前合法攻擊，防守方 MB 按鍵就攔網。全部失去機會時立即釋放優先權，不必等攻擊手落地。第三次一般送球不保留配球方的優先權。
+- Setter 第二球快配（站舉、跳舉）即使無人出手，球心尚在配球方或位於網心時，防守方 MB 起跳仍攔網。球心進入防守方半場後，仍在地面且能合法碰球的 MB 才可起跳反扣。
+- 其他一、二觸球只要 MB、WS 或後排仍能在球心過網前合法攻擊，防守方 MB 按鍵就攔網。全部失去機會時立即釋放優先權，不必等攻擊手落地。第三次一般送球不保留配球方的優先權。
 - `AttackReach.canAttackBeforeCrossing` 使用雙方更新前的場況，排除上一位觸球者及不合法的後排起跳。地面角色從目前站位檢查立即與延後起跳，WS 計入完整或剩餘助跑，空中角色只沿當前跳躍軌跡預測。每幀依實際站位重判，不推測未來改向或私有按鍵。相同場況下，先按鍵或紅藍更新順序不影響優先權。
-- `GameModel.canMbAttackFirstBall` 檢查正常來回、本隊零觸球、上一位觸球者與扣球鎖定。對手扣球由最後觸球方、對手扣球鎖定及最後觸球是否為攔網辨識，過網重設次數後仍可判斷。Client 使用既有快照推導起跳動作，碰撞與球速由 Server 裁決。
+- `GameModel.canMbAttackFirstBall` 檢查正常來回、本隊零觸球、上一位觸球者與扣球鎖定。對手扣球由最後觸球方、對手扣球鎖定及最後觸球是否為攔網辨識，過網重設次數後仍可判斷。
+- `RallyContactHandler` 在實際快配時記錄 `lastTouchWasQuickSet`。它隨最後觸球方保留到下一觸或新球，網心清除計次時仍有效。UDP 13 的即時快照與可靠事件皆傳送此欄位，Client 依同一規則預測起跳，碰撞與球速由 Server 裁決。
 - `QuickAttacker.firstBallAttackWindow` 逐幀預測起跳後可合法接觸的首末幀，預留放開再按的時間。預測共用實際網子與攻擊框幾何，至碰網或落地停止，不預知其他球員的觸球。不可達時同鍵仍為攔網。正式命中由 `RallyContactHandler` 確認。
 - `FirstBallAttackPlanner` 可在過網前開始原難度的進攻反應計時。它透過 `AttackOptions` 搜尋交會期間的安全球路，首次進框無解時可等後續機會。若對方在 MB 起跳後才扣球，隊友恢復防守，MB 保持原動作。
 - AiMatchLearning 對實際第一球攻擊清除舊舉球情境，記錄第一球／UNKNOWN 節奏；其出手不是一般接球，也不是攔網預判。既有自身進攻學習仍僅採第二／第三球樣本。

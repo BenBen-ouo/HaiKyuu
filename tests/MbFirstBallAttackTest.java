@@ -14,6 +14,7 @@ public final class MbFirstBallAttackTest {
     public static void main(String[] args) {
         testManualAndInputRelease();
         testQuickSetPriority();
+        testUntouchedQuickSet();
         testDelayedJumpAndRelease();
         testWingAndBackPriority();
         testEarlyJumpAndContactBoundary();
@@ -89,11 +90,17 @@ public final class MbFirstBallAttackTest {
         game.recordRegularHit(!red, other.wingSpiker);
         return game;
     }
-    private static GameModel quickSet(boolean defendingRed) {
+    private static GameModel quickSet(boolean defendingRed, int jumpFrames) {
         var game = incoming(defendingRed, true, 640, 560);
         var attack = defendingRed ? game.blueTeam : game.redTeam;
+        for (int i = 0; i < jumpFrames; i++) {
+            var jump = new TeamInput();
+            jump.setterJump = i == 0;
+            attack.setter.update(jump);
+        }
         game.ball.x = attack.setter.hitBox.getCenterX();
         game.ball.y = attack.setter.hitBox.getCenterY() - 10;
+        game.ball.syncPreviousPosition();
         var set = new TeamInput();
         set.spikeShort = true;
         new model.rally.RallyContactHandler(game).collideTeam(attack, !defendingRed, set);
@@ -104,7 +111,7 @@ public final class MbFirstBallAttackTest {
     private static void testQuickSetPriority() {
         for (boolean red : new boolean[]{true, false}) {
             for (int delay : new int[]{-3, 0, 3}) {
-                var game = quickSet(red);
+                var game = quickSet(red, 0);
                 var attacker = (red ? game.blueTeam : game.redTeam).quickAttacker;
                 var blocker = (red ? game.redTeam : game.blueTeam).quickAttacker;
                 for (int t = Math.min(0, delay); t <= Math.max(delay, 0); t++) {
@@ -126,6 +133,42 @@ public final class MbFirstBallAttackTest {
                 check(blocker.getAction() == PlayerAction.BLOCK && !blocker.attackHitBox.enabled
                         && attacker.getAction() == PlayerAction.ATTACK_READY,
                         "快配方先跳、同幀或晚跳皆保有進攻優先權，red=" + red + " delay=" + delay);
+            }
+        }
+    }
+    private static void testUntouchedQuickSet() {
+        for (boolean red : new boolean[]{true, false}) {
+            for (int jumpFrames : new int[]{0, 25}) {
+                var game = quickSet(red, jumpFrames);
+                int frame = 0;
+                while (red ? game.ball.x >= GameConfig.NET_X : game.ball.x <= GameConfig.NET_X) {
+                    check(frame < 90, "無人出手的快配應自然過網");
+                    check(!game.canMbAttackFirstBall(red)
+                            && !AiObservation.capture(game, red).mbFirstBallWindow().reachable(),
+                            "快配過網前不可預約反扣 red=" + red + " jump=" + jumpFrames + " frame=" + frame);
+                    step(game, red, false);
+                    frame++;
+                }
+                checkDefenseChoice(game, red, PlayerAction.ATTACK_READY, "留在地面的 MB 可在球心過網後反扣");
+                step(game, red, false);
+                for (int i = 0; i < 35 && !game.isAttackLocked(red); i++) step(game, red, true);
+                check(game.isAttackLocked(red) && game.getHitCount(red) == 1, "快配過網後實際完成第一球反扣");
+                System.out.printf("Quick set red=%s jump=%d first counter jump=%d%n", red, jumpFrames, frame);
+
+                var early = quickSet(red, jumpFrames);
+                for (int i = 0; i < frame - 1; i++) step(early, red, false);
+                checkDefenseChoice(early, red, PlayerAction.BLOCK, "快配過網前一幀起跳仍須攔網");
+                step(early, red, false);
+                step(early, red, true);
+                var mb = (red ? early.redTeam : early.blueTeam).quickAttacker;
+                check(mb.getAction() == PlayerAction.BLOCK && !mb.attackHitBox.enabled, "過網後空中不轉扣球");
+
+                var center = quickSet(red, jumpFrames);
+                for (int i = 0; i < frame - 2; i++) step(center, red, false);
+                center.ball.vx = GameConfig.NET_X - center.ball.x;
+                step(center, red, false);
+                check(center.ball.x == GameConfig.NET_X && center.getHitCount(!red) == 0, "到網心已清除觸球次數");
+                checkDefenseChoice(center, red, PlayerAction.BLOCK, "快配球心正好在網上仍須攔網");
             }
         }
     }
@@ -394,6 +437,15 @@ public final class MbFirstBallAttackTest {
         }
     }
     private static void testCopyAndReset() {
+        var quick = quickSet(true, 25);
+        quick.recordRegularHit(false, quick.blueTeam.wingSpiker);
+        check(quick.canMbAttackFirstBall(true), "第三球一般送球可恢復提前起跳");
+        quick = quickSet(true, 0);
+        quick.recordBlock(true, quick.redTeam.quickAttacker);
+        check(!quick.captureRallyContacts().lastTouchWasQuickSet(), "攔網後不沿用快配");
+        quick = quickSet(true, 0);
+        quick.restart();
+        check(!quick.captureRallyContacts().lastTouchWasQuickSet(), "整場重開清除快配");
         var input = new TeamInput(); input.canMbAttackFirstBall = true;
         check(input.copy().canMbAttackFirstBall && input.mirroredHorizontally().canMbAttackFirstBall,
                 "模型上下文複製保留第一球能力，方向不重複翻轉");

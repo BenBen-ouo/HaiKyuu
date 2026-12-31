@@ -84,7 +84,8 @@ public class RallyContactHandler {
                 continue;
             }
 
-            if (collidePlayer(player, target, redSide, hitCount, input)) {
+            boolean quickSet = player instanceof Setter && hitCount == 1 && input.spikeShort;
+            if (collidePlayer(player, target, redSide, hitCount, quickSet)) {
                 if (redSide == model.getServeHandler().isRedServing()
                         && !model.isServeReceptionComplete()
                         && model.getServeHandler().hasLaunchedServe()) {
@@ -96,7 +97,7 @@ public class RallyContactHandler {
                 model.spikeEffect.stopSpikeTrail();
 
                 handleTouchAnimation(player, hitCount);
-                model.recordRegularHit(redSide, player);
+                model.recordRegularHit(redSide, player, quickSet);
                 break;
             }
         }
@@ -269,13 +270,13 @@ public class RallyContactHandler {
     }
 
     private boolean collidePlayer(Player player, BallTarget target, boolean redSide,
-                                  int hitCountBeforeTouch, TeamInput input) {
+                                  int hitCountBeforeTouch, boolean quickSet) {
         if (!player.intersectsBall(model.ball)) {
             return false;
         }
 
         pushBallOutsidePlayer(player);
-        if (player instanceof Setter && hitCountBeforeTouch == 1 && input.spikeShort) {
+        if (quickSet) {
             setQuickAttackBallVelocity(redSide);
         } else if (player instanceof Setter && hitCountBeforeTouch < 2) {
             setSetterBallVelocity(target);

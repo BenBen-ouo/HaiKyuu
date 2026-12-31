@@ -265,17 +265,20 @@ public final class GameModel {
     }
     public void recordHit(boolean redSide, Player hitter, ContactEvent.Route route) {
         if (matchOver) return;
-        recordContact(redSide, hitter, true);
+        recordContact(redSide, hitter, true, false);
         contactLog.record(redSide ? redTeam : blueTeam, hitter, getHitCount(redSide), ContactEvent.Kind.ATTACK, route, ball);
     }
 
     public void recordRegularHit(boolean redSide, Player hitter) {
-        recordRegularContact(redSide, hitter, ContactEvent.Kind.REGULAR);
+        recordRegularHit(redSide, hitter, false);
+    }
+    public void recordRegularHit(boolean redSide, Player hitter, boolean quickSet) {
+        recordRegularContact(redSide, hitter, ContactEvent.Kind.REGULAR, quickSet);
     }
     public void recordAirSet(boolean redSide, Player hitter) {
-        recordRegularContact(redSide, hitter, ContactEvent.Kind.AIR_SET);
+        recordRegularContact(redSide, hitter, ContactEvent.Kind.AIR_SET, false);
     }
-    private void recordRegularContact(boolean redSide, Player hitter, ContactEvent.Kind kind) {
+    private void recordRegularContact(boolean redSide, Player hitter, ContactEvent.Kind kind, boolean quickSet) {
         if (matchOver) return;
         preparePossession(redSide);
         redAttackLocked = false;
@@ -287,14 +290,14 @@ public final class GameModel {
         }
 
         boolean firstRegularTouch = serveReceptionComplete && getHitCount(redSide) == 0;
-        recordContact(redSide, hitter, serveReceptionComplete);
+        recordContact(redSide, hitter, serveReceptionComplete, quickSet);
         contactLog.record(redSide ? redTeam : blueTeam, hitter, getHitCount(redSide), kind, ContactEvent.Route.FREE_BALL, ball);
         if (firstRegularTouch) {
             (redSide ? blueTeam : redTeam).quickAttacker.beginOpponentReceiveCycle();
         }
     }
 
-    private void recordContact(boolean redSide, Player hitter, boolean counts) {
+    private void recordContact(boolean redSide, Player hitter, boolean counts, boolean quickSet) {
         if (matchOver) return;
 
         preparePossession(redSide);
@@ -302,7 +305,7 @@ public final class GameModel {
         pendingTouchOutWinner = null;
         resetTeamContacts(!redSide);
 
-        rallyState.recordHit(redSide, hitter, counts);
+        rallyState.recordHit(redSide, hitter, counts, quickSet);
         ballContactThisFrame = true;
         if (hitter instanceof Setter) {
             setterContactThisFrame = true;
@@ -459,6 +462,10 @@ public final class GameModel {
                 || opponentSpike || isAttackLocked(redSide) || getLastHitter(redSide) == team.quickAttacker) {
             return false;
         }
+        // 快配即使無人出手也要等球心進入本場。網心已清除觸球次數，須先檢查最後一觸。
+        if (lastSide != null && lastSide != redSide && rallyState.wasLastTouchQuickSet()) {
+            return redSide ? ball.x < GameConfig.NET_X : ball.x > GameConfig.NET_X;
+        }
         // 雙方更新前，以同一幀的球權和公開站位判斷，保留攻方稍後才起跳的機會。
         int touches = getHitCount(!redSide);
         if (lastSide == null || lastSide == redSide || touches == 0 || touches >= 3) return true;
@@ -552,7 +559,8 @@ public final class GameModel {
         return new RallyContactSnapshot(
                 rallyState.captureTeamContacts(true, redTeam, redAttackLocked),
                 rallyState.captureTeamContacts(false, blueTeam, blueAttackLocked),
-                rallyState.getLastHitTeam(), rallyState.wasLastTouchBlock(), serveReceptionComplete);
+                rallyState.getLastHitTeam(), rallyState.wasLastTouchBlock(), rallyState.wasLastTouchQuickSet(),
+                serveReceptionComplete);
     }
 
     public void applyNetworkRallyContactState(RallyContactSnapshot snapshot) {

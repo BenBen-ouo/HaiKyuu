@@ -34,6 +34,7 @@ public final class NetworkSyncTest {
         testMbSnapshotReconcilesActionAndAsset();
         testMbFirstBallAttackSnapshot();
         testMbEarlyJumpPrediction();
+        testQuickSetPrediction();
         testAirSetInputAndSnapshotAnimation();
         testJumpServeInputAndTossEvent();
         testRemoteInterpolationStopsAfterBoundedExtrapolation();
@@ -80,7 +81,7 @@ public final class NetworkSyncTest {
     private static void testTypedRallyContactSnapshot() throws Exception {
         var red = new model.rally.RallyContactSnapshot.TeamContacts(2, 1, true, true, false, true);
         var blue = new model.rally.RallyContactSnapshot.TeamContacts(0, 2, false, false, true, false);
-        var contacts = new model.rally.RallyContactSnapshot(red, blue, false, true, true);
+        var contacts = new model.rally.RallyContactSnapshot(red, blue, false, true, false, true);
         GameModel authoritative = new GameModel();
         authoritative.applyNetworkRallyContactState(contacts);
         check(authoritative.captureRallyContacts().equals(contacts),
@@ -299,6 +300,38 @@ public final class NetworkSyncTest {
                     server.update(red ? new TeamInput() : approach, red ? approach : new TeamInput());
                 }
                 checkMbPrediction(server, red, elapsed == 6 ? PlayerAction.ATTACK_READY : PlayerAction.BLOCK);
+            }
+        }
+    }
+
+    private static void testQuickSetPrediction() throws Exception {
+        for (boolean red : new boolean[]{true, false}) {
+            for (int wait = 0; wait <= 2; wait++) {
+                var server = new GameModel();
+                server.getServeHandler().setRedServing(!red);
+                server.getServeHandler().setWaitingForServe(false);
+                var attack = red ? server.blueTeam : server.redTeam;
+                server.recordRegularHit(red, (red ? server.redTeam : server.blueTeam).backPlayer);
+                server.recordRegularHit(!red, attack.backPlayer);
+                server.ball.x = attack.setter.hitBox.getCenterX();
+                server.ball.y = attack.setter.hitBox.getCenterY() - 10;
+                server.ball.syncPreviousPosition();
+                var set = new TeamInput();
+                set.spikeShort = true;
+                new model.rally.RallyContactHandler(server).collideTeam(attack, !red, set);
+                var client = new GameModel();
+                event(1, Packet.EventType.SETTER_CONTACT, Packet.CompactState.from(server)).state.applyToForClient(client);
+                check(client.captureRallyContacts().lastTouchWasQuickSet()
+                        && client.captureRallyContacts().equals(server.captureRallyContacts()), "快配經可靠事件還原");
+
+                // 固定在可達的網前、網心、過網三幀，網心的觸球次數已歸零。
+                server.ball.x = model.GameConfig.NET_X + (red ? 2 : -2);
+                server.ball.y = 370;
+                server.ball.vx = red ? -2 : 2;
+                server.ball.vy = 0;
+                server.ball.syncPreviousPosition();
+                for (int i = 0; i < wait; i++) server.update(new TeamInput(), new TeamInput());
+                checkMbPrediction(server, red, wait < 2 ? PlayerAction.BLOCK : PlayerAction.ATTACK_READY);
             }
         }
     }
