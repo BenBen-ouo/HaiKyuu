@@ -11,6 +11,7 @@ import model.ball.Ball;
 import model.ball.NetHitBox;
 import model.effect.SpikeEffect;
 import model.effect.BlockTouchEffect;
+import model.player.AttackReach;
 import model.player.BackActionResolver;
 import model.player.Player;
 import model.player.Setter;
@@ -30,8 +31,8 @@ public final class GameModel {
     public Ball ball = new Ball(GameConfig.SCREEN_WIDTH / 2.0, INITIAL_BALL_CENTER_Y);
     public final NetHitBox netHitBox = new NetHitBox();
 
-    public Team redTeam = new Team(true);
-    public Team blueTeam = new Team(false);
+    public Team redTeam = new Team(true, netHitBox);
+    public Team blueTeam = new Team(false, netHitBox);
 
     public int redScore = 0;
     public int blueScore = 0;
@@ -100,8 +101,8 @@ public final class GameModel {
         matchOver = false;
         matchWinnerRed = null;
         ball = new Ball(GameConfig.SCREEN_WIDTH / 2.0, INITIAL_BALL_CENTER_Y);
-        redTeam = new Team(true);
-        blueTeam = new Team(false);
+        redTeam = new Team(true, netHitBox);
+        blueTeam = new Team(false, netHitBox);
         serveHandler.reset();
         transientMessage = null;
         transientMessageTimer = 0;
@@ -445,14 +446,24 @@ public final class GameModel {
         input.lastHitter = lastHitter;
         input.canBackAirSet = secondTouch && lastHitter != team.backPlayer;
         input.canWingAirSet = secondTouch && lastHitter != team.wingSpiker;
-        input.canMbAttackFirstBall = canMbAttackFirstBall(redSide);
+        input.canMbAttackFirstBall = input.mbActionPressed && canMbAttackFirstBall(redSide);
     }
 
-    /** 第一球扣擊僅限發球已正常接起的來回；扣球鎖定與上一位觸球者仍有效。 */
+    /** 一般送球可提前準備攻擊。對手扣球過網會清掉觸球次數，仍可由最後觸球方及扣球鎖定辨認。 */
     public boolean canMbAttackFirstBall(boolean redSide) {
         Team team = redSide ? redTeam : blueTeam;
-        return serveReceptionComplete && !scorer.isRallyOver() && !matchOver && getHitCount(redSide) == 0
-                && !isAttackLocked(redSide) && getLastHitter(redSide) != team.quickAttacker;
+        Boolean lastSide = getLastHitTeam();
+        boolean opponentSpike = lastSide != null && lastSide != redSide
+                && isAttackLocked(!redSide) && !rallyState.wasLastTouchBlock();
+        if (!serveReceptionComplete || scorer.isRallyOver() || matchOver || getHitCount(redSide) != 0
+                || opponentSpike || isAttackLocked(redSide) || getLastHitter(redSide) == team.quickAttacker) {
+            return false;
+        }
+        // 雙方更新前，以同一幀的球權和公開站位判斷，保留攻方稍後才起跳的機會。
+        int touches = getHitCount(!redSide);
+        if (lastSide == null || lastSide == redSide || touches == 0 || touches >= 3) return true;
+        return !AttackReach.canAttackBeforeCrossing(redSide ? blueTeam : redTeam,
+                getLastHitter(!redSide), ball, netHitBox);
     }
 
     private void updateTeams(TeamInput redInput, TeamInput blueInput) {

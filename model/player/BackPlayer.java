@@ -190,7 +190,7 @@ public final class BackPlayer extends Player {
         return attackHitBox.getCenterX() + plannedJumpVelocityX() * jumpFramesToApex();
     }
 
-    private double plannedJumpVelocityX() {
+    double plannedJumpVelocityX() {
         return plannedJumpVelocityXAt(x, imageWidth, attackHitBox.offsetX, attackHitBox.width, redSide);
     }
 
@@ -200,9 +200,8 @@ public final class BackPlayer extends Player {
         // 起跳中心若已在線上或靠網側，讓攻擊框的前緣在最高點對齊 Setter 中心。
         // 線後方維持原上限；速度只在起跳時決定，空中不重新計算。
         double center = imageX + imageWidth / 2.0;
-        double line = GameConfig.NET_X + (redSide ? -1 : 1) * GameConfig.THREE_METER_PX;
         double speed = BACK_JUMP_MAX_HORIZONTAL_SPEED;
-        if (redSide ? center >= line : center <= line) {
+        if (isInsideThreeMeterLine(center, redSide)) {
             double setterCenter = redSide
                     ? GameConfig.NET_X + GameConfig.RED_SETTER_OFFSET_X + imageWidth / 2.0
                     : GameConfig.NET_X + GameConfig.BLUE_SETTER_OFFSET_X + imageWidth / 2.0;
@@ -214,6 +213,12 @@ public final class BackPlayer extends Player {
                             / jumpFramesToApex()));
         }
         return (redSide ? 1 : -1) * speed;
+    }
+
+    /** 起跳中心壓線也屬三米線內。 */
+    public static boolean isInsideThreeMeterLine(double centerX, boolean redSide) {
+        return redSide ? centerX >= GameConfig.NET_X - GameConfig.THREE_METER_PX
+                : centerX <= GameConfig.NET_X + GameConfig.THREE_METER_PX;
     }
 
     private static int jumpFramesToApex() {

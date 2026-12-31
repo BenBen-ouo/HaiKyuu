@@ -6,6 +6,7 @@ package model.player;
 
 import model.GameConfig;
 import model.TeamInput;
+import model.ball.NetHitBox;
 
 public final class Team {
     private static final double RECEIVE_HITBOX_RED_X = 30;
@@ -45,6 +46,10 @@ public final class Team {
     public boolean redSide;
 
     public Team(boolean redSide) {
+        this(redSide, new NetHitBox());
+    }
+
+    public Team(boolean redSide, NetHitBox netHitBox) {
         this.redSide = redSide;
 
         double baseY = GameConfig.PLAYER_BASE_Y;
@@ -58,7 +63,7 @@ public final class Team {
         if (redSide) {
             backPlayer = new BackPlayer("player 1 back.png", baseX + GameConfig.RED_BACK_OFFSET_X, baseY, true);
             setter = new Setter("player 1 S.png", baseX + GameConfig.RED_SETTER_OFFSET_X, baseY, true);
-            quickAttacker = new QuickAttacker("player 1 MB.png", baseX + GameConfig.RED_QUICK_OFFSET_X, baseY, true);
+            quickAttacker = new QuickAttacker("player 1 MB.png", baseX + GameConfig.RED_QUICK_OFFSET_X, baseY, true, netHitBox);
             wingSpiker = new WingSpiker("player 1 WS.png", baseX + GameConfig.RED_WING_OFFSET_X, baseY, true);
 
             double redMinX = GameConfig.WORLD_LEFT;
@@ -68,7 +73,7 @@ public final class Team {
         } else {
             backPlayer = new BackPlayer("player 2 back.png", baseX + GameConfig.BLUE_BACK_OFFSET_X, baseY, false);
             setter = new Setter("player 2 S.png", baseX + GameConfig.BLUE_SETTER_OFFSET_X, baseY, false);
-            quickAttacker = new QuickAttacker("player 2 MB.png", baseX + GameConfig.BLUE_QUICK_OFFSET_X, baseY, false);
+            quickAttacker = new QuickAttacker("player 2 MB.png", baseX + GameConfig.BLUE_QUICK_OFFSET_X, baseY, false, netHitBox);
             wingSpiker = new WingSpiker("player 2 WS.png", baseX + GameConfig.BLUE_WING_OFFSET_X, baseY, false);
 
             double blueMinX = netX - playerNetOverlap;

@@ -7,6 +7,7 @@ import model.ai.AiDifficulty;
 import model.ai.AiObservation;
 import model.ai.RuleBasedAi;
 import model.player.PlayerAction;
+import model.rally.ContactEvent;
 import model.rally.RallyContactHandler;
 
 /** 以實際接球後的進攻轉換率驗收，不把跑完整場當成進攻有效。 */
@@ -313,9 +314,15 @@ public final class AiTacticsTest {
                             var own = red ? game.redTeam : game.blueTeam;
                             game.recordRegularHit(red, own.setter);
                             game.recordRegularHit(!red, opponent.backPlayer);
-                            // 這三種是已出手的攻擊，不是仍可能被 MB 扣擊的第一球配球。
                             game.recordRegularHit(!red, opponent.setter);
-                            game.recordRegularHit(!red, opponent.quickAttacker);
+                            // 模擬已確認的扣擊，與正式扣球相同地保留鎖定及球路。
+                            game.lockAttack(!red);
+                            game.recordHit(!red, opponent.quickAttacker, switch (shot) {
+                                case 4 -> ContactEvent.Route.FLAT;
+                                case 5 -> ContactEvent.Route.NORMAL;
+                                case 6 -> ContactEvent.Route.LONG_LOB;
+                                default -> throw new AssertionError("Unknown attack fixture");
+                            });
                         }
                         double[] flight = shots[shot];
                         game.ball.x = red ? flight[0] : GameConfig.SCREEN_WIDTH - flight[0];

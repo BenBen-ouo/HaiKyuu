@@ -230,7 +230,7 @@ AI 初版 JAR 曾以 `javac -Xlint:all -encoding UTF-8 -cp release/HaiKyuu/app/H
 - `RallyContactHandler` 沿用原攔網反彈與計次，`GameModel.recordBlock` 同時觸發 `BlockTouchEffect`；不再因攔網清除軌跡。提示預設 30 幀，跟隨 MB 正上方置中顯示；整場重開或歸位鎖定清除。
 - Server 每 tick 依已確認的紅／藍攔網觸球送出可靠 `RED_BLOCK_CONTACT`／`BLUE_BLOCK_CONTACT`。Client 按事件 ID 去重並顯示，不能由按鍵或碰撞預測觸發；新增事件使 UDP 協定升為 12。一般快照不重啟提示計時。
 - RenderFrame 擷取提示可見性，GameRenderer 在世界鏡像完成後交給 PlayerRenderer 畫字，保持文字正常方向、隊伍顏色及角色平滑位置；不依賴除錯框顯示開關。
-- MB 起跳模式維持依本隊第一球觸球狀態決定。過網清除觸球紀錄後、下一次一般接球前，雙方可能同時攔網待命；球心在網子中心不是直接切換條件，空中動作不中途切換。
+- MB 在地面按鍵時選擇起跳動作，空中不切換。正常來回的貼網第一球依第 16 節判斷。
 
 本次 v1.2.0 驗證：2026-11-06，JDK 21.0.10，`build-release.bat --no-pause` 退出碼 0、編譯零警告；基本遊戲、AI 對戰、Launcher、NetworkSyncTest、架構、發行回復及 39 張素材檢查通過。新增案例驗證攔網保留軌跡與落地煙霧、兩隊提示的顏色／鏡像位置／存續時間／R 清理，以及可靠事件亂序、去重和 RESET 清理；無背景連線的基本測試仍使用記憶體傳輸。
 
@@ -265,8 +265,15 @@ AI 初版 JAR 曾以 `javac -Xlint:all -encoding UTF-8 -cp release/HaiKyuu/app/H
 ## 16. MB 貼網第一球
 
 - A：人類操作與 AI 均可在正常來回中，以 MB 扣擊尚未被本隊接起的貼網第一球；對方發球尚未正常接起前不開放。仍用原 MB 動作鍵起跳、放開後再按擊球，成功算第一次觸球並保留原扣球鎖定。保留使用者手動短發參數，本次不升版、不修改攔網角度或 TOUCH OUT 機制。
-- GameModel.canMbAttackFirstBall 由已確認的發球接起狀態、觸球次數、上一位觸球者、回合階段與扣球鎖定判斷資格。TeamInput 只帶當幀上下文，複製／重用時一併處理。Client 預測由相同入口推導資格，仍不能判碰撞或改球速。
-- QuickAttacker.firstBallAttackContactFrames 依現有重力、MB 起跳速度與實際攻擊框計算有限自由飛行交會；球心須已在本場，開網或不可達球仍走原攔網。只在地面按鍵時選動作，不把已開始的 BLOCK 中途改成攻擊。預測不保證未來碰網／碰人後仍可命中，正式命中由既有 RallyContactHandler 確認，第一球另防止跨網搶打對場配球。
-- FirstBallAttackPlanner 使用 AiObservation 的可達時間與既有進攻反應延遲安排 MB；等待可達窗口期間保留 MB，避免過時攔網方案先觸發 BLOCK。只透過原有 ControlInput 操作，出手選路仍用 AttackOptions。這個公開可達能力由模型衍生，不讀未公開輸入；不增加 UDP 欄位或協定版本。
+- 依使用者確認，一般貼網送球可在球心仍在對場或正好位於網心時提前起跳。只有球心嚴格進入本場且與攻擊框重疊才可擊球。對方主動扣球優先攔網。空中不切換攻擊與攔網。
+- 依使用者確認，配球方已碰一或兩球時，只要 MB、WS 或後排仍能在球心過網前合法攻擊，防守方 MB 按鍵就攔網。全部失去機會時立即釋放優先權，不必等攻擊手落地。第三次一般送球不保留配球方的優先權。
+- `AttackReach.canAttackBeforeCrossing` 使用雙方更新前的場況，排除上一位觸球者及不合法的後排起跳。地面角色從目前站位檢查立即與延後起跳，WS 計入完整或剩餘助跑，空中角色只沿當前跳躍軌跡預測。每幀依實際站位重判，不推測未來改向或私有按鍵。相同場況下，先按鍵或紅藍更新順序不影響優先權。
+- `GameModel.canMbAttackFirstBall` 檢查正常來回、本隊零觸球、上一位觸球者與扣球鎖定。對手扣球由最後觸球方、對手扣球鎖定及最後觸球是否為攔網辨識，過網重設次數後仍可判斷。Client 使用既有快照推導起跳動作，碰撞與球速由 Server 裁決。
+- `QuickAttacker.firstBallAttackWindow` 逐幀預測起跳後可合法接觸的首末幀，預留放開再按的時間。預測共用實際網子與攻擊框幾何，至碰網或落地停止，不預知其他球員的觸球。不可達時同鍵仍為攔網。正式命中由 `RallyContactHandler` 確認。
+- `FirstBallAttackPlanner` 可在過網前開始原難度的進攻反應計時。它透過 `AttackOptions` 搜尋交會期間的安全球路，首次進框無解時可等後續機會。若對方在 MB 起跳後才扣球，隊友恢復防守，MB 保持原動作。
 - AiMatchLearning 對實際第一球攻擊清除舊舉球情境，記錄第一球／UNKNOWN 節奏；其出手不是一般接球，也不是攔網預判。既有自身進攻學習仍僅採第二／第三球樣本。
-- 驗證入口為 MbFirstBallAttackTest、GameplayFlowTest、NetworkSyncTest 及既有 AI 回歸；新案例接入 AGENTS 日常及 tools/build-release.ps1 打包入口。快照案例驗證實際第一球扣擊後，既有欄位可同步觸球、鎖定與動作圖片。預測案例驗證 Client 不自行揮臂、計次或改球位置／速度；不代表真人雙機區網實測完成。- 本次自動驗證來源為 dev 的 5c76c0e 加本次差異及使用者已暫存的短發球調整。全新 build/mb-first-final 以 javac -Xlint:all -encoding UTF-8 編譯零警告，AGENTS 日常入口 15 項 Java 測試與 ArchitectureTest 全部退出碼 0；打包腳本語法檢查通過。兩側入門／普通／專家各 12 個固定種子，在指定可達、無主動對手攔網的場景均完成實際第一球扣擊，不等於真人得分率。log 為 build/mb-first-final-compile.log、build/mb-first-final-*.log。未重建 EXE／ZIP，未做實體 GUI／雙機區網驗收，未 commit 或 push。
+- `MbFirstBallAttackTest` 驗證左右兩側的提前起跳、網心禁打、撞網、發球限制、扣球優先攔網及 AI 延後出手。`NetworkSyncTest` 驗證快照往返後的起跳判斷與命中同步，Client 預測不自行揮臂、計次或改動球。兩項測試均已接入日常及打包入口，另由 `GameplayFlowTest` 和 AI 測試涵蓋相關回歸。
+
+初版驗證紀錄（dev 5c76c0e 加當時的未提交差異與短發球調整）
+
+- 全新 build/mb-first-final 以 javac -Xlint:all -encoding UTF-8 編譯零警告，AGENTS 日常入口 15 項 Java 測試與 ArchitectureTest 全部退出碼 0；打包腳本語法檢查通過。兩側入門／普通／專家各 12 個固定種子，在指定可達、無主動對手攔網的場景均完成實際第一球扣擊，不等於真人得分率。log 為 build/mb-first-final-compile.log、build/mb-first-final-*.log。未重建 EXE／ZIP，未做實體 GUI／雙機區網驗收，未 commit 或 push。

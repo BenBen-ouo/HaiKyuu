@@ -154,18 +154,7 @@ public class RallyContactHandler {
             return false;
         }
 
-        double jumpStartCenterX = player.getAttackTakeoffCenterX();
-        if (Double.isNaN(jumpStartCenterX)) {
-            return false;
-        }
-
-        if (redSide) {
-            // 紅隊在左側：起跳中心在線上或更靠近網子時違規。
-            return jumpStartCenterX >= GameConfig.NET_X - GameConfig.THREE_METER_PX;
-        }
-
-        // 藍隊在右側：起跳中心在線上或更靠近網子時違規。
-        return jumpStartCenterX <= GameConfig.NET_X + GameConfig.THREE_METER_PX;
+        return BackPlayer.isInsideThreeMeterLine(player.getAttackTakeoffCenterX(), redSide);
     }
 
     private boolean canSpike(Player player) {
