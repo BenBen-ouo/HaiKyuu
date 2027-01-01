@@ -16,6 +16,9 @@ public final class AiTacticalChoiceTest {
         testMixedPreparation();
         testBackWalksBeforeJump();
         testReboundAndRecovery();
+        // 同一平打分別碰到上升中及最高點附近的指尖。上升案例在反彈下一幀越過網心。
+        testFlatSpikeOffFingertips(15, 418.5);
+        testFlatSpikeOffFingertips(27, 401.5);
         testCoverChangesChoice();
         System.out.println("AiTacticalChoiceTest passed");
     }
@@ -240,6 +243,41 @@ public final class AiTacticalChoiceTest {
             }
             check(jumps > 0 && testedPeaks > 0, "必須真的前進後起跳並抵達最高點，不是全面禁止後排進攻");
             System.out.printf("backPreparation side=%s jumps=%d peaks=%d%n", red, jumps, testedPeaks);
+        }
+    }
+
+    private static void testFlatSpikeOffFingertips(int jumpFrames, double startY) {
+        for (boolean red : new boolean[]{true, false}) {
+            var game = received(red);
+            var own = red ? game.redTeam : game.blueTeam;
+            var opponent = red ? game.blueTeam : game.redTeam;
+            game.recordHit(red, own.wingSpiker, model.rally.ContactEvent.Route.FLAT);
+            var jump = new TeamInput();
+            jump.mbActionPressed = true;
+            for (int t = 0; t < jumpFrames; t++) opponent.quickAttacker.update(jump);
+            int direction = red ? 1 : -1;
+            double speed = GameConfig.FLAT_SPIKE_HORIZONTAL_SPEED;
+            game.ball.x = GameConfig.NET_X - direction * 4 * speed;
+            game.ball.y = startY;
+            game.ball.vx = direction * speed;
+            game.ball.vy = GameConfig.FLAT_SPIKE_VELOCITY_Y;
+            var forecast = ReboundForecast.evaluate(AiObservation.capture(game, red), speed, game.ball.vy, 3);
+            check(forecast.blocked() && !forecast.returnsOwnSide(), "AI 預估平打擦手後繼續往對場飛");
+            int touches = 0;
+            var idle = new ControlInput();
+            for (int t = 0; t < 150 && !game.isRallyOverForNetwork(); t++) {
+                game.update(idle, idle);
+                if (!game.blockTouchEffect.didContactThisFrame(!red)) continue;
+                touches++;
+                check(game.ball.vx * direction > 0 && game.ball.vy < 0, "指尖擦球繼續朝攔網方後場上飛");
+                check(game.pendingTouchOut && !game.isRallyOverForNetwork() && game.getHitCount(!red) == 0,
+                        "攔網不計一般觸球，不提前判出界");
+            }
+            check(touches == 1 && "TOUCH OUT".equals(game.transientMessage)
+                    && (red ? game.redScore : game.blueScore) == 1, "實際落地才判攻擊方 TOUCH OUT 得分");
+            double landing = red ? game.ball.x : GameConfig.SCREEN_WIDTH - game.ball.x;
+            check(landing > GameConfig.COURT_RIGHT_X && Math.abs(landing - forecast.landingX()) < 1e-6,
+                    "無後續干擾時，預估及實際的擦手出界落點相符");
         }
     }
 

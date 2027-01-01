@@ -3,6 +3,7 @@ package view;
 import java.util.ArrayList;
 import java.util.List;
 import model.GameModel;
+import model.ball.BlockSurface;
 import model.effect.SpikeEffect;
 import model.player.HitBox;
 import model.player.Player;
@@ -51,10 +52,13 @@ public record RenderFrame(
 
     private static PlayerImage capturePlayer(Player player, NetworkView network, boolean showBlockTouch) {
         Box regular = player.isDefaultHitBoxActive() ? Box.from(player.hitBox) : null;
-        Box block = null;
+        Hand block = null;
         Box head = null;
         if (player instanceof QuickAttacker mb) {
-            if (mb.isBlockHitBoxActive()) block = Box.from(mb.blockHitBox);
+            if (mb.isBlockHitBoxActive()) {
+                var box = mb.blockHitBox;
+                block = new Hand(box.getCenterX(), box.getCenterY(), box.surface());
+            }
             if (mb.isHeadBlockHitBoxActive()) head = Box.from(mb.headBlockHitBox);
         }
         var attack = player.attackHitBox;
@@ -81,8 +85,10 @@ public record RenderFrame(
     }
 
     public record PlayerImage(double x, double y, int width, int height, String assetName,
-            boolean mirrorImage, boolean redSide, Box regular, Box block, Box head, Box attack,
+            boolean mirrorImage, boolean redSide, Box regular, Hand block, Box head, Box attack,
             boolean showBlockTouch) {}
+
+    public record Hand(double centerX, double centerY, BlockSurface surface) {}
 
     public record Box(double x, double y, double width, double height,
             int arcWidth, int arcHeight, double rotationDegrees) {
