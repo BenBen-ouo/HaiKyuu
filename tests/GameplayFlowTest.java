@@ -79,6 +79,7 @@ public class GameplayFlowTest {
         testBackRunAcceleration();
         testMbHeadBlockAndTouchOut();
         testHandBlockMinimumSpeed();
+        testHandBlockDebugFrame();
         testWingReturnCanReceive();
         testAttackLockAndPossession();
         testNetAppearanceAndFlash();
@@ -185,6 +186,9 @@ public class GameplayFlowTest {
         Runnable[] invalid = {
             () -> player.hitBox.set(0, 0, -1, 10, 0, 0, 0),
             () -> player.attackHitBox.set(0, 0, Double.NaN, 10),
+            () -> new model.ball.BlockSurface(8, 8, 30, 2, 1, .3),
+            () -> new model.ball.BlockSurface(8, 47, 30, Double.NaN, 1, .3),
+            () -> new model.ball.BlockSurface(8, 47, 30, 2, 1, 0),
             () -> new NetHitBox().set(600, 400, 0, 100)
         };
         for (Runnable change : invalid) {
@@ -1956,6 +1960,48 @@ public class GameplayFlowTest {
         model.blockTouchEffect.show(true);
         model.restart();
         check(!model.blockTouchEffect.isVisible(true), "整場重開清除舊攔網提示");
+    }
+
+    private static void testHandBlockDebugFrame() {
+        var game = new GameModel();
+        var jump = new TeamInput();
+        jump.mbActionPressed = true;
+        for (var team : new Team[]{game.redTeam, game.blueTeam}) {
+            for (int t = 0; t < 20; t++) team.quickAttacker.update(jump);
+        }
+        var frame = view.RenderFrame.capture(game, null);
+        var renderer = new view.PlayerRenderer(new view.AssetLoader());
+        boolean original = view.DebugSettings.areHitBoxesVisible();
+        try {
+            for (var team : new Team[]{game.redTeam, game.blueTeam}) {
+                var player = frame.players().stream().filter(p -> p.redSide() == team.redSide && p.block() != null)
+                        .findFirst().orElseThrow();
+                var box = team.quickAttacker.blockHitBox;
+                var hand = player.block();
+                box.rotationDegrees += 10;
+                check(hand.surface().rotationDegrees() != box.surface().rotationDegrees(),
+                        "已擷取的曲面不跟著下一幀角度改變");
+                var canvas = new BufferedImage(GameConfig.SCREEN_WIDTH, GameConfig.SCREEN_HEIGHT,
+                        BufferedImage.TYPE_INT_ARGB);
+                var tip = hand.surface().spine().getFirst();
+                int x = (int) Math.round(hand.centerX() + (team.redSide ? tip.x() : -tip.x()));
+                int y = (int) Math.round(hand.centerY() + tip.y());
+                Graphics2D g = canvas.createGraphics();
+                try {
+                    view.DebugSettings.setHitBoxesVisible(false);
+                    renderer.draw(g, player);
+                    int before = canvas.getRGB(x, y);
+                    canvas.setRGB(x, y, 0);
+                    view.DebugSettings.setHitBoxesVisible(true);
+                    renderer.draw(g, player);
+                    check(before != canvas.getRGB(x, y), "F3 在兩側實際指尖位置顯示曲面");
+                } finally {
+                    g.dispose();
+                }
+            }
+        } finally {
+            view.DebugSettings.setHitBoxesVisible(original);
+        }
     }
 
     private static void testHandBlockMinimumSpeed() {

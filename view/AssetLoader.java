@@ -23,7 +23,7 @@ public class AssetLoader {
             return cache.get(fileName);
         }
 
-        long loadStarted = System.nanoTime();
+        long loadStarted = TimingDiagnostics.beginDetail();
         BufferedImage image = null;
 
         try {
@@ -62,7 +62,7 @@ public class AssetLoader {
         }
 
         cache.put(fileName, image);
-        TimingDiagnostics.recordIfSlow("asset load " + fileName, loadStarted, 5);
+        TimingDiagnostics.endAsset(fileName, loadStarted);
         return image;
     }
 }

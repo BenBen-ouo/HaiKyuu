@@ -6,7 +6,9 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.Font;
+import java.awt.geom.Path2D;
 import model.GameConfig;
+import model.SideRules;
 
 /** 只繪製已擷取的角色圖片及權威碰撞框，不讀取可變角色。 */
 public final class PlayerRenderer {
@@ -45,9 +47,32 @@ public final class PlayerRenderer {
         Color fill = player.redSide() ? RED_HITBOX_FILL : BLUE_HITBOX_FILL;
         Color stroke = player.redSide() ? RED_HITBOX_STROKE : BLUE_HITBOX_STROKE;
         drawBox(g, player.regular(), fill, stroke, REGULAR_ALPHA, false);
-        drawBox(g, player.block(), fill, Color.BLACK, BLOCK_ALPHA, false);
+        if (player.block() != null) drawHand(g, player.block(), player.redSide(), fill);
         drawBox(g, player.head(), fill, Color.BLACK, BLOCK_ALPHA, true);
         drawBox(g, player.attack(), ATTACK_HITBOX_FILL, ATTACK_HITBOX_STROKE, REGULAR_ALPHA, false);
+    }
+
+    private void drawHand(Graphics2D g, RenderFrame.Hand hand, boolean redSide, Color fill) {
+        var spine = hand.surface().spine();
+        var path = new Path2D.Double();
+        path.moveTo(spine.getFirst().x(), spine.getFirst().y());
+        for (int i = 1; i < spine.size(); i++) path.lineTo(spine.get(i).x(), spine.get(i).y());
+        var outline = new BasicStroke((float) hand.surface().width(), BasicStroke.CAP_ROUND,
+                BasicStroke.JOIN_ROUND).createStrokedShape(path);
+        Graphics2D layer = (Graphics2D) g.create();
+        try {
+            layer.translate(hand.centerX(), hand.centerY());
+            layer.scale(SideRules.directionTowardOpponent(redSide), 1);
+            layer.setComposite(AlphaComposite.SrcOver.derive(BLOCK_ALPHA));
+            layer.setColor(fill);
+            layer.fill(outline);
+            layer.setComposite(AlphaComposite.SrcOver);
+            layer.setColor(Color.BLACK);
+            layer.setStroke(new BasicStroke(HITBOX_STROKE_WIDTH));
+            layer.draw(outline);
+        } finally {
+            layer.dispose();
+        }
     }
 
     private void drawBox(Graphics2D g, RenderFrame.Box box, Color fill, Color stroke,

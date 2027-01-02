@@ -359,6 +359,9 @@ public final class GameModel {
         blueInput.opponentHasFirstRegularTouch = getHitCount(true) > 0;
         configureAttackInput(redInput, redTeam, true);
         configureAttackInput(blueInput, blueTeam, false);
+        // 過網會清除攔網紀錄。若幀初尚不可攔，不能回溯到重設前再攔一次。
+        boolean redHands = redTeam.quickAttacker.isBlockHitBoxActive() && !hasBlocked(true);
+        boolean blueHands = blueTeam.quickAttacker.isBlockHitBoxActive() && !hasBlocked(false);
         updateTeams(redInput, blueInput);
         boolean airSetContact = contactHandler.tryAirSetContact(redTeam, true)
                 || contactHandler.tryAirSetContact(blueTeam, false);
@@ -373,7 +376,7 @@ public final class GameModel {
 
         updateBallIfNeeded();
         if (!airSetContact) {
-            collideTeamsIfAllowed(redInput, blueInput);
+            collideTeamsIfAllowed(redInput, blueInput, redHands, blueHands);
         }
 
         if (ballLandedThisFrame) {
@@ -493,13 +496,14 @@ public final class GameModel {
         }
     }
 
-    private void collideTeamsIfAllowed(TeamInput redInput, TeamInput blueInput) {
+    private void collideTeamsIfAllowed(TeamInput redInput, TeamInput blueInput,
+            boolean redHands, boolean blueHands) {
         if (scorer.isRallyOver()) {
             return;
         }
 
         if (serveHandler.canTeamCollideWithBall(true)) {
-            contactHandler.collideTeam(redTeam, true, redInput);
+            contactHandler.collideTeam(redTeam, true, redInput, redHands && canSweepBall());
         }
 
         if (scorer.isRallyOver()) {
@@ -507,8 +511,13 @@ public final class GameModel {
         }
 
         if (serveHandler.canTeamCollideWithBall(false)) {
-            contactHandler.collideTeam(blueTeam, false, blueInput);
+            contactHandler.collideTeam(blueTeam, false, blueInput, blueHands && canSweepBall());
         }
+    }
+
+    // 碰網或前一隊已改變球速後，不能拿新速度倒推本幀來球。
+    private boolean canSweepBall() {
+        return serveHandler.shouldUpdateBall() && !ballHitNetThisFrame && !ballContactThisFrame && !ballLandedThisFrame;
     }
 
     private void resetCountersIfBallCrossesNet() {

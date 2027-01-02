@@ -1,11 +1,12 @@
 package model.ai;
 
 import model.GameConfig;
+import model.ball.BallTrajectory;
 import model.ball.BlockReflection;
 import model.player.PlayerAction;
 import model.player.WingSpiker;
 
-/** 出手時的可見攔網估計；不呼叫碰撞、不修改模型，也不假設對手之後會起跳。 */
+/** 僅以公開的攔網曲面及運動狀態估計反彈，不修改模型或預知後續操作。 */
 final class ReboundForecast {
     private ReboundForecast() {}
     record Result(boolean blocked, boolean returnsOwnSide, boolean backCanSave, boolean wingCanSave,
@@ -31,23 +32,26 @@ final class ReboundForecast {
             double py = blocker.y() + blocker.velocityY() * t + GameConfig.GRAVITY * t * (t + 1) / 2;
             if (py > GameConfig.FLOOR_Y - blocker.height()) break;
             boolean hands = t >= view.handsStartFrames() && t < view.handsEndFrames();
-            var shape = hands ? view.hands() : view.head();
-            double cx = blocker.x() + blocker.velocityX() * t + shape.offsetX() + shape.width() / 2;
-            double cy = py + shape.offsetY() + shape.height() / 2;
+            var center = hands ? view.hands() : view.head();
+            double cx = blocker.x() + blocker.velocityX() * t + center.offsetX();
+            double cy = py + center.offsetY();
             double bx = incoming.xAt(t), by = incoming.yAt(t);
             double dx = bx - cx, dy = by - cy;
-            double angle = Math.toRadians(-shape.rotation());
-            double localX = Math.cos(angle) * dx - Math.sin(angle) * dy;
-            double localY = Math.sin(angle) * dx + Math.cos(angle) * dy;
-            // 手框採旋轉矩形包絡，頭框採圓；是保守預估，正式圓角碰撞仍由原模型判定。
-            boolean overlaps = hands
-                    ? Math.hypot(Math.max(0, Math.abs(localX) - shape.width() / 2),
-                            Math.max(0, Math.abs(localY) - shape.height() / 2)) <= GameConfig.BALL_RADIUS
-                    : Math.hypot(dx, dy) <= shape.width() / 2 + GameConfig.BALL_RADIUS;
-            if (!overlaps) continue;
-            var reflected = BlockReflection.reflect(speed, vy + GameConfig.GRAVITY * t, dx, dy, -1,
-                    hands ? GameConfig.BLOCK_HITBOX_BOUNCE : GameConfig.BLOCK_HEAD_BOUNCE,
-                    hands ? GameConfig.BLOCK_HITBOX_MIN_REBOUND_SPEED : 0);
+            double incomingVy = vy + GameConfig.GRAVITY * t;
+            BallTrajectory.Velocity reflected;
+            if (hands) {
+                // 觀察座標固定對手在右側。球和 MB 每幀增加相同重力，相對速度不變。
+                boolean sweep = t > view.handsStartFrames();
+                var contact = view.surface().contact(dx, dy, sweep ? speed - blocker.velocityX() : 0,
+                        sweep ? vy - blocker.velocityY() : 0, GameConfig.BALL_RADIUS, -1);
+                if (contact == null) continue;
+                bx = cx + contact.x();
+                by = cy + contact.y();
+                reflected = BlockReflection.reflectHand(speed, incomingVy, contact);
+            } else {
+                if (Math.hypot(dx, dy) > view.headRadius() + GameConfig.BALL_RADIUS) continue;
+                reflected = BlockReflection.reflect(speed, incomingVy, dx, dy, -1, GameConfig.BLOCK_HEAD_BOUNCE, 0);
+            }
             var rebound = new BallForecast(bx, by, reflected.x(), reflected.y());
             int ground = rebound.descendingArrival(GameConfig.FLOOR_Y - GameConfig.BALL_RADIUS);
             double landing = rebound.xAt(ground);
