@@ -97,15 +97,12 @@ public final class GameServer implements AutoCloseable {
             FixedTickSchedule schedule = new FixedTickSchedule(System.nanoTime(), GameConfig.TICKS_PER_SECOND);
             while (running) {
                 long lateNanos = System.nanoTime() - schedule.nextDeadlineNanos();
-                if (lateNanos >= 25_000_000L) {
-                    TimingDiagnostics.record("server tick late "
-                            + String.format("%.2f", lateNanos / 1_000_000.0) + " ms");
-                }
-                long tickStarted = System.nanoTime();
+                TimingDiagnostics.sample(TimingDiagnostics.Metric.SERVER_LATE, Math.max(0, lateNanos));
+                long tickStarted = TimingDiagnostics.begin();
                 updateOneTick();
-                TimingDiagnostics.recordIfSlow("server full tick", tickStarted, 25);
+                TimingDiagnostics.end(TimingDiagnostics.Metric.SERVER_TICK, tickStarted);
                 if (schedule.completeTick(System.nanoTime())) {
-                    TimingDiagnostics.record("server catch-up limit reached");
+                    TimingDiagnostics.count(TimingDiagnostics.Counter.SERVER_CATCH_UP);
                 }
                 sleepUntil(schedule.nextDeadlineNanos());
             }
@@ -141,6 +138,7 @@ public final class GameServer implements AutoCloseable {
         ServerPlayerSlot red = redPlayer;
         ServerPlayerSlot blue = bluePlayer;
         if (hasTimedOut(red) || hasTimedOut(blue)) {
+            TimingDiagnostics.record("client timeout");
             beginTermination(CLIENT_TIMEOUT_MESSAGE);
             return;
         }
@@ -176,9 +174,9 @@ public final class GameServer implements AutoCloseable {
         FrameState before = FrameState.capture(model);
         int redMask = red.takeInputMaskForTick();
         int blueMask = blue.takeInputMaskForTick();
-        long updateStarted = System.nanoTime();
+        long updateStarted = TimingDiagnostics.beginDetail();
         model.update(Packet.decodeInput(redMask), Packet.decodeInput(blueMask));
-        TimingDiagnostics.recordIfSlow("server model update", updateStarted, 25);
+        TimingDiagnostics.end(TimingDiagnostics.Metric.SERVER_MODEL, updateStarted);
 
         if (terminating) {
             return;
@@ -323,6 +321,7 @@ public final class GameServer implements AutoCloseable {
         long now = System.nanoTime();
         for (PendingEvent pending : target.pendingEventsSnapshot()) {
             if (now - pending.lastSentNanos >= EVENT_RESEND_INTERVAL_NANOS) {
+                TimingDiagnostics.count(TimingDiagnostics.Counter.EVENT_RETRY);
                 sendEvent(target, pending);
             }
         }
@@ -338,6 +337,7 @@ public final class GameServer implements AutoCloseable {
         long now = System.nanoTime();
         if (!terminating && ((red != null && red.hasExpiredEvent(now, RELIABLE_ACK_TIMEOUT_NANOS))
                 || (blue != null && blue.hasExpiredEvent(now, RELIABLE_ACK_TIMEOUT_NANOS)))) {
+            TimingDiagnostics.record("event ack timeout");
             beginTermination(SYNC_TIMEOUT_MESSAGE);
         }
 
@@ -594,6 +594,7 @@ public final class GameServer implements AutoCloseable {
         }
         PendingMatchAbort pending = target.getPendingMatchAbort();
         if (pending != null && System.nanoTime() - pending.lastSentNanos >= EVENT_RESEND_INTERVAL_NANOS) {
+            TimingDiagnostics.count(TimingDiagnostics.Counter.ABORT_RETRY);
             sendMatchAborted(target, pending);
         }
     }
