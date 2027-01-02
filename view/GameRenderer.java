@@ -78,11 +78,11 @@ public class GameRenderer {
             drawWorld(g, frame, true);
         }
 
-        long hudStarted = System.nanoTime();
+        long hudStarted = TimingDiagnostics.beginDetail();
         for (RenderFrame.PlayerImage player : frame.players()) playerRenderer.drawBlockTouch(g, player, mirrorWorld);
         // 比分、規則提示與比賽結束畫面永遠保持正常方向。
         matchDisplay.draw(g, frame.match(), mirrorWorld);
-        TimingDiagnostics.recordIfSlow("paint HUD", hudStarted, 5);
+        TimingDiagnostics.end(TimingDiagnostics.Metric.HUD, hudStarted);
     }
 
     private void drawMirroredWorld(Graphics2D g, RenderFrame frame) {
@@ -100,23 +100,23 @@ public class GameRenderer {
     }
 
     private void drawWorld(Graphics2D g, RenderFrame frame, boolean drawWorldBoundaryGuide) {
-        long started = System.nanoTime();
+        long started = TimingDiagnostics.beginDetail();
         courtRenderer.draw(g, drawWorldBoundaryGuide, frame.netFlashFrames());
         drawNetHitBox(g, frame.net());
-        TimingDiagnostics.recordIfSlow("paint court", started, 5);
+        TimingDiagnostics.end(TimingDiagnostics.Metric.COURT, started);
 
-        started = System.nanoTime();
+        started = TimingDiagnostics.beginDetail();
         for (RenderFrame.PlayerImage player : frame.players()) playerRenderer.draw(g, player);
-        TimingDiagnostics.recordIfSlow("paint players", started, 5);
+        TimingDiagnostics.end(TimingDiagnostics.Metric.PLAYERS, started);
 
-        started = System.nanoTime();
+        started = TimingDiagnostics.beginDetail();
         if (frame.ball().visible()) {
             ballRenderer.draw(g, frame.ball());
         }
-        TimingDiagnostics.recordIfSlow("paint ball", started, 5);
-        started = System.nanoTime();
+        TimingDiagnostics.end(TimingDiagnostics.Metric.BALL, started);
+        started = TimingDiagnostics.beginDetail();
         spikeEffectRenderer.draw(g, frame);
-        TimingDiagnostics.recordIfSlow("paint effects", started, 5);
+        TimingDiagnostics.end(TimingDiagnostics.Metric.EFFECTS, started);
     }
 
     private void drawNetHitBox(Graphics2D g, RenderFrame.Net box) {

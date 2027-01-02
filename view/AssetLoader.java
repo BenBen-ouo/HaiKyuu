@@ -30,7 +30,7 @@ public class AssetLoader {
         Map<String, GameImage> images = new HashMap<>();
         images.put("mikasa.png", new GameImage(loader.get("mikasa.png"), null));
         for (String action : new String[]{"back", "MB", "S", "WS", "MB ready attack",
-                "attack1", "attack2", "attack3", "block1", "block2", "dive1", "dive2", "dive3",
+                "attack1", "attack2", "attack3", "block1", "block2", "active-block", "dive1", "dive2", "dive3",
                 "receive", "run1", "run2", "run3", "setting1", "setting2"}) {
             for (int team = 1; team <= 2; team++) {
                 String name = "player " + team + " " + action + ".png";
@@ -67,7 +67,7 @@ public class AssetLoader {
             return cache.get(fileName);
         }
 
-        long loadStarted = System.nanoTime();
+        long loadStarted = TimingDiagnostics.beginDetail();
         BufferedImage image = null;
 
         try {
@@ -106,7 +106,7 @@ public class AssetLoader {
         }
 
         cache.put(fileName, image);
-        TimingDiagnostics.recordIfSlow("asset load " + fileName, loadStarted, 5);
+        TimingDiagnostics.endAsset(fileName, loadStarted);
         return image;
     }
 }

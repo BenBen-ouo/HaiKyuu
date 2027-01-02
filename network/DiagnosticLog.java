@@ -1,64 +1,101 @@
 package network;
 
-import java.io.BufferedWriter;
+import java.io.Closeable;
 import java.io.IOException;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.time.LocalDateTime;
+import java.util.ArrayDeque;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-/** 背景寫入器擁有 writer；失敗後停用並清空，重新啟用須建立新實例。 */
+/** 只有低頻重要事件進入佇列。寫入、輪替和週期摘要都由同一個背景執行緒負責。 */
 final class DiagnosticLog implements AutoCloseable {
-    private static final int MAX_PENDING_LINES = 4096;
-    private final ArrayBlockingQueue<String> lines = new ArrayBlockingQueue<>(MAX_PENDING_LINES);
-    private final AtomicBoolean available = new AtomicBoolean(true);
-    private final AtomicBoolean overflowOccurred = new AtomicBoolean();
-    private final Consumer<String> report;
-    private final Thread worker;
+    interface Sink extends Closeable {
+        void write(String block) throws IOException;
+    }
 
-    DiagnosticLog(BufferedWriter writer, Consumer<String> report) {
+    private static final int MAX_PENDING_EVENTS = 128;
+    private static final long SUMMARY_NANOS = TimeUnit.SECONDS.toNanos(10);
+    private static final long CLOSE_MILLIS = 2000;
+    private final ArrayDeque<String> events = new ArrayDeque<>();
+    private final Thread worker;
+    private final Consumer<String> report;
+    private volatile boolean available = true;
+    private long dropped;
+    final TimingStats stats;
+
+    DiagnosticLog(Sink sink, Consumer<String> report, TimingStats stats) {
+        this.stats = stats;
         this.report = report;
-        worker = new Thread(() -> writeLoop(writer), "haikyuu-timing-log");
+        worker = new Thread(() -> writeLoop(sink), "haikyuu-timing-log");
         worker.setDaemon(true);
         worker.start();
     }
 
-    synchronized void record(String line) {
-        if (!available.get()) return;
-        if (!lines.offer(line)) overflowOccurred.set(true);
-    }
-
-    boolean isAvailable() { return available.get(); }
-
-    private void writeLoop(BufferedWriter writer) {
-        boolean overflowReported = false;
-        try (writer) {
-            while (available.get()) {
-                String line = lines.take();
-                writer.write(line);
-                writer.newLine();
-                writer.flush();
-                if (overflowOccurred.get() && !overflowReported) {
-                    overflowReported = true;
-                    report.accept("卡頓紀錄佇列已滿，部分紀錄未寫入");
-                }
-            }
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-        } catch (IOException exception) {
-            report.accept("卡頓紀錄寫入失敗，已停用記錄");
-        } finally {
-            deactivate();
+    synchronized void record(String event) {
+        if (!available) return;
+        if (events.size() >= MAX_PENDING_EVENTS) {
+            dropped++;
+            return;
         }
+        events.addLast(LocalDateTime.now() + " " + event);
+        notifyAll();
     }
 
-    private synchronized void deactivate() {
-        available.set(false);
-        lines.clear();
+    boolean isAvailable() { return available; }
+
+    private void writeLoop(Sink sink) {
+        long deadline = System.nanoTime() + SUMMARY_NANOS;
+        try (sink) {
+            sink.write(LocalDateTime.now() + " started");
+            while (true) {
+                StringBuilder batch = new StringBuilder();
+                boolean last;
+                synchronized (this) {
+                    long remaining;
+                    while (available && events.isEmpty() && (remaining = deadline - System.nanoTime()) > 0) {
+                        TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                    }
+                    last = !available;
+                    while (!events.isEmpty()) batch.append(events.removeFirst()).append('\n');
+                    if (dropped > 0) {
+                        batch.append("droppedEvents=").append(dropped).append('\n');
+                        dropped = 0;
+                    }
+                }
+                long now = System.nanoTime();
+                if (last || now - deadline >= 0) {
+                    batch.append(LocalDateTime.now()).append(' ').append(stats.take(now).format(last));
+                    deadline = now + SUMMARY_NANOS;
+                }
+                if (!batch.isEmpty()) sink.write(batch.toString().stripTrailing());
+                if (last) return;
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | SecurityException failure) {
+            report.accept("診斷寫入失敗，已停用記錄 (" + failure.getClass().getSimpleName() + ")");
+        } finally {
+            synchronized (this) {
+                available = false;
+                events.clear();
+            }
+        }
     }
 
     @Override
     public void close() {
-        deactivate();
-        worker.interrupt();
+        synchronized (this) {
+            available = false;
+            notifyAll();
+        }
+        try {
+            worker.join(CLOSE_MILLIS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        if (worker.isAlive()) {
+            worker.interrupt();
+            report.accept("診斷關閉逾時，最後一段紀錄可能不完整");
+        }
     }
 }
