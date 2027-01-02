@@ -20,7 +20,7 @@ public record AiObservation(BallForecast ball, List<Pose> own, List<Pose> oppone
         ServeState serveState, boolean ownServing, boolean rallyOver, boolean matchOver,
         boolean netContact, boolean landing, boolean opponentAttackLocked,
         BlockView opponentBlock, List<ContactEvent> contacts, int ownScore, int opponentScore,
-        String judgment, long contactStreamId, int mbFirstBallContactFrames) {
+        String judgment, long contactStreamId, QuickAttacker.FirstBallWindow mbFirstBallWindow) {
     public AiObservation {
         own = List.copyOf(own);
         opponent = List.copyOf(opponent);
@@ -46,6 +46,12 @@ public record AiObservation(BallForecast ball, List<Pose> own, List<Pose> oppone
     }
     public static AiObservation capture(GameModel model, boolean redSide) {
         var ball = model.ball;
+        var mb = (redSide ? model.redTeam : model.blueTeam).quickAttacker;
+        var window = mb.firstBallAttackWindow(ball);
+        // 無法提前接觸時，省去推算對方三名攻擊手所有起跳時機的成本。
+        if (window.reachable() && !model.canMbAttackFirstBall(redSide)) {
+            window = QuickAttacker.FirstBallWindow.NONE;
+        }
         return new AiObservation(new BallForecast(redSide ? ball.x : GameConfig.SCREEN_WIDTH - ball.x,
                 ball.y, redSide ? ball.vx : -ball.vx, ball.vy),
                 poses(redSide ? model.redTeam : model.blueTeam, redSide),
@@ -60,8 +66,7 @@ public record AiObservation(BallForecast ball, List<Pose> own, List<Pose> oppone
                 blockView(redSide ? model.blueTeam.quickAttacker : model.redTeam.quickAttacker,
                         redSide, model.hasBlocked(!redSide)), model.contactEvents(),
                 redSide ? model.redScore : model.blueScore, redSide ? model.blueScore : model.redScore,
-                model.transientMessage, model.contactStreamId(), model.canMbAttackFirstBall(redSide)
-                        ? (redSide ? model.redTeam : model.blueTeam).quickAttacker.firstBallAttackContactFrames(ball) : -1);
+                model.transientMessage, model.contactStreamId(), window);
     }
     private static BlockView blockView(QuickAttacker mb, boolean redSide, boolean used) {
         return new BlockView(blockCenter(mb.blockHitBox, mb.imageWidth, redSide), mb.blockHitBox.surface(),

@@ -59,11 +59,13 @@ public class AttackHitBox {
             return false;
         }
 
-        double nearestX = Math.max(getX(), Math.min(ball.x, getX() + width));
-        double nearestY = Math.max(getY(), Math.min(ball.y, getY() + height));
-        double dx = ball.x - nearestX;
-        double dy = ball.y - nearestY;
+        return overlapsAt(getX(), getY(), ball.x, ball.y, ball.radius);
+    }
 
-        return dx * dx + dy * dy <= ball.radius * ball.radius;
+    /** 起跳預測只檢查指定位置的幾何重疊，不啟用碰撞框。 */
+    boolean overlapsAt(double left, double top, double ballX, double ballY, double radius) {
+        double dx = ballX - Math.max(left, Math.min(ballX, left + width));
+        double dy = ballY - Math.max(top, Math.min(ballY, top + height));
+        return dx * dx + dy * dy <= radius * radius;
     }
 }

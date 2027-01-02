@@ -146,6 +146,7 @@ public final class Packet {
         public final int blueLastHitterIndex;
         public final int lastHitTeamCode;
         public final boolean lastTouchWasBlock;
+        public final boolean lastTouchWasQuickSet;
         public final boolean serveReceptionComplete;
         public final boolean redSetterTouched;
         public final boolean blueSetterTouched;
@@ -163,6 +164,7 @@ public final class Packet {
             blueLastHitterIndex = snapshot.blue().lastHitterIndex();
             lastHitTeamCode = encodeNullableBoolean(snapshot.lastHitTeam());
             lastTouchWasBlock = snapshot.lastTouchWasBlock();
+            lastTouchWasQuickSet = snapshot.lastTouchWasQuickSet();
             serveReceptionComplete = snapshot.serveReceptionComplete();
             redSetterTouched = snapshot.red().setterTouched();
             blueSetterTouched = snapshot.blue().setterTouched();
@@ -184,7 +186,7 @@ public final class Packet {
                             redSetterTouchedFirst, redBlockUsed, redAttackLocked),
                     new RallyContactSnapshot.TeamContacts(blueHitCount, blueLastHitterIndex, blueSetterTouched,
                             blueSetterTouchedFirst, blueBlockUsed, blueAttackLocked),
-                    decodeNullableBoolean(lastHitTeamCode), lastTouchWasBlock, serveReceptionComplete));
+                    decodeNullableBoolean(lastHitTeamCode), lastTouchWasBlock, lastTouchWasQuickSet, serveReceptionComplete));
         }
     }
 

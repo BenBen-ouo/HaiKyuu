@@ -37,6 +37,8 @@ public final class NetworkSyncTest {
         testAuthoritativeAttackSwingSnapshot();
         testMbSnapshotReconcilesActionAndAsset();
         testMbFirstBallAttackSnapshot();
+        testMbEarlyJumpPrediction();
+        testQuickSetPrediction();
         testAirSetInputAndSnapshotAnimation();
         testJumpServeInputAndTossEvent();
         testRemoteInterpolationStopsAfterBoundedExtrapolation();
@@ -86,7 +88,7 @@ public final class NetworkSyncTest {
     private static void testTypedRallyContactSnapshot() throws Exception {
         var red = new model.rally.RallyContactSnapshot.TeamContacts(2, 1, true, true, false, true);
         var blue = new model.rally.RallyContactSnapshot.TeamContacts(0, 2, false, false, true, false);
-        var contacts = new model.rally.RallyContactSnapshot(red, blue, false, true, true);
+        var contacts = new model.rally.RallyContactSnapshot(red, blue, false, true, false, true);
         GameModel authoritative = new GameModel();
         authoritative.applyNetworkRallyContactState(contacts);
         check(authoritative.captureRallyContacts().equals(contacts),
@@ -259,6 +261,106 @@ public final class NetworkSyncTest {
                             && mb.getAction() == PlayerAction.ATTACK_SWING && mb.assetName.equals(own.quickAttacker.assetName),
                     "既有快照完整同步第一觸球、攻擊鎖定與揮臂圖片，不新增輸入 bit");
         }
+    }
+
+    private static void testMbEarlyJumpPrediction() throws Exception {
+        for (boolean red : new boolean[]{true, false}) {
+            for (boolean spike : new boolean[]{false, true}) {
+                var server = new GameModel();
+                server.getServeHandler().setRedServing(!red);
+                server.getServeHandler().setWaitingForServe(false);
+                var own = red ? server.redTeam : server.blueTeam;
+                var other = red ? server.blueTeam : server.redTeam;
+                server.recordRegularHit(red, own.backPlayer);
+                server.recordRegularHit(!red, other.backPlayer);
+                if (spike) {
+                    server.lockAttack(!red);
+                    server.recordHit(!red, other.wingSpiker);
+                }
+                server.ball.x = model.GameConfig.NET_X + (red ? 4 : -4);
+                server.ball.y = 415;
+                server.ball.vx = red ? -4 : 4;
+                server.ball.vy = 3;
+                server.ball.syncPreviousPosition();
+                checkMbPrediction(server, red, spike ? PlayerAction.BLOCK : PlayerAction.ATTACK_READY);
+            }
+            for (int elapsed : new int[]{0, 3, 6}) {
+                var server = new GameModel();
+                server.getServeHandler().setRedServing(!red);
+                server.getServeHandler().setWaitingForServe(false);
+                var other = red ? server.blueTeam : server.redTeam;
+                server.recordRegularHit(red, (red ? server.redTeam : server.blueTeam).backPlayer);
+                server.recordRegularHit(!red, other.backPlayer);
+                server.recordRegularHit(!red, other.setter);
+                // WS 尚未助跑、已開始助跑、錯過助跑時間，均使用快照可見的站位與動作。
+                var block = new TeamInput();
+                block.mbActionPressed = true;
+                other.quickAttacker.update(block);
+                server.ball.x = model.GameConfig.NET_X + (red ? 127 : -127);
+                server.ball.y = 515;
+                server.ball.vx = red ? -3 : 3;
+                server.ball.vy = -6.5;
+                server.ball.syncPreviousPosition();
+                for (int i = 0; i < elapsed; i++) {
+                    var approach = new TeamInput();
+                    approach.wingActionPressed = elapsed == 3 && i == 0;
+                    server.update(red ? new TeamInput() : approach, red ? approach : new TeamInput());
+                }
+                checkMbPrediction(server, red, elapsed == 6 ? PlayerAction.ATTACK_READY : PlayerAction.BLOCK);
+            }
+        }
+    }
+
+    private static void testQuickSetPrediction() throws Exception {
+        for (boolean red : new boolean[]{true, false}) {
+            for (int wait = 0; wait <= 2; wait++) {
+                var server = new GameModel();
+                server.getServeHandler().setRedServing(!red);
+                server.getServeHandler().setWaitingForServe(false);
+                var attack = red ? server.blueTeam : server.redTeam;
+                server.recordRegularHit(red, (red ? server.redTeam : server.blueTeam).backPlayer);
+                server.recordRegularHit(!red, attack.backPlayer);
+                server.ball.x = attack.setter.hitBox.getCenterX();
+                server.ball.y = attack.setter.hitBox.getCenterY() - 10;
+                server.ball.syncPreviousPosition();
+                var set = new TeamInput();
+                set.spikeShort = true;
+                new model.rally.RallyContactHandler(server).collideTeam(attack, !red, set);
+                var client = new GameModel();
+                event(1, Packet.EventType.SETTER_CONTACT, Packet.CompactState.from(server)).state.applyToForClient(client);
+                check(client.captureRallyContacts().lastTouchWasQuickSet()
+                        && client.captureRallyContacts().equals(server.captureRallyContacts()), "快配經可靠事件還原");
+
+                // 固定在可達的網前、網心、過網三幀，網心的觸球次數已歸零。
+                server.ball.x = model.GameConfig.NET_X + (red ? 2 : -2);
+                server.ball.y = 370;
+                server.ball.vx = red ? -2 : 2;
+                server.ball.vy = 0;
+                server.ball.syncPreviousPosition();
+                for (int i = 0; i < wait; i++) server.update(new TeamInput(), new TeamInput());
+                checkMbPrediction(server, red, wait < 2 ? PlayerAction.BLOCK : PlayerAction.ATTACK_READY);
+            }
+        }
+    }
+
+    private static void checkMbPrediction(GameModel server, boolean red, PlayerAction expected) throws Exception {
+        var snapshot = snapshot(1, 0, Packet.WorldSnapshot.from(server, 0)).snapshot;
+        var client = new GameModel();
+        client.getServeHandler().setWaitingForServe(false);
+        snapshot.ball.applyTo(client.ball);
+        snapshot.rallyContacts.applyTo(client);
+        snapshot.redTeam.applyMotionTo(client.redTeam);
+        snapshot.blueTeam.applyMotionTo(client.blueTeam);
+        var press = Packet.decodeInput(Packet.INPUT_MB_ACTION);
+        client.updateForNetworkPrediction(press, red);
+        server.update(red ? press : new TeamInput(), red ? new TeamInput() : press);
+        var predicted = (red ? client.redTeam : client.blueTeam).quickAttacker;
+        var actual = (red ? server.redTeam : server.blueTeam).quickAttacker;
+        check(predicted.getAction() == expected && actual.getAction() == expected,
+                "左右快照往返後，Client 與 Server 的攻擊優先權一致 " + expected);
+        check(client.ball.x == snapshot.ball.x && client.ball.y == snapshot.ball.y
+                && client.getHitCount(red) == 0 && !client.isAttackLocked(red),
+                "提前起跳預測不推進權威球或預判觸球");
     }
 
     private static void testBlockJumpCountSnapshot() throws Exception {

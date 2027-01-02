@@ -6,9 +6,18 @@ package model.player;
 import model.GameConfig;
 import model.TeamInput;
 import model.ball.Ball;
+import model.ball.NetHitBox;
 
 public final class QuickAttacker extends Player {
-    private static final int FIRST_ATTACK_MIN_CONTACT_FRAMES = 2;
+    static final int MAX_JUMP_FRAMES = (int) Math.ceil(-2 * GameConfig.MB_JUMP_VELOCITY_Y / GameConfig.GRAVITY);
+
+    public record FirstBallWindow(int firstFrame, int lastFrame) {
+        public static final FirstBallWindow NONE = new FirstBallWindow(-1, -1);
+
+        public boolean reachable() { return firstFrame >= 0; }
+    }
+
+    private final NetHitBox netHitBox;
     private boolean previousMbActionPressed = false;
     private int countedBlockJumps;
     private boolean opponentFirstTouchSeen;
@@ -16,7 +25,12 @@ public final class QuickAttacker extends Player {
     public final CircleHitBox headBlockHitBox;
 
     public QuickAttacker(String assetName, double x, double y, boolean redSide) {
+        this(assetName, x, y, redSide, new NetHitBox());
+    }
+
+    QuickAttacker(String assetName, double x, double y, boolean redSide, NetHitBox netHitBox) {
         super(assetName, x, y, redSide);
+        this.netHitBox = java.util.Objects.requireNonNull(netHitBox);
         blockHitBox = new BlockHitBox(this);
         headBlockHitBox = new CircleHitBox(this);
     }
@@ -63,7 +77,8 @@ public final class QuickAttacker extends Player {
         if (action == PlayerAction.ATTACK_READY || action == PlayerAction.ATTACK_SWING) {
             if (isHeldAttackReady(input.mbActionPressed, justPressedQuick)
                     && input.canResolveAttack && !input.attackLocked && input.lastHitter != this
-                    && (input.hasFirstRegularTouch || input.canMbAttackFirstBall && isBallOnOwnSide(input.ball))
+                    && (input.hasFirstRegularTouch || input.canMbAttackFirstBall
+                            && input.ball != null && isBallOnOwnSide(input.ball.x))
                     && isBallInAttackBox(input)) {
                 queueAttackAttempt();
             }
@@ -102,28 +117,38 @@ public final class QuickAttacker extends Player {
         previousMbActionPressed = input.mbActionPressed;
     }
 
-    /** 回傳本場來球與完整起跳的首次交會幀；-1 表示不可達，不預知後續碰撞。 */
+    /** 從當前幀起跳至球心在本場且球進框的最早幀數，-1 表示不可達。 */
     public int firstBallAttackContactFrames(Ball ball) {
-        if (!PlayerPhysics.isOnGround(this) || action != PlayerAction.IDLE || !isBallOnOwnSide(ball)) return -1;
-        int duration = (int) Math.ceil(-2 * GameConfig.MB_JUMP_VELOCITY_Y / GameConfig.GRAVITY);
-        for (int frame = FIRST_ATTACK_MIN_CONTACT_FRAMES; frame <= duration; frame++) {
+        return firstBallAttackWindow(ball).firstFrame();
+    }
+
+    /** 可在球過網前起跳。球與 MB 重力相同，相對直線運動只會產生一段連續交會。 */
+    public FirstBallWindow firstBallAttackWindow(Ball ball) {
+        if (ball == null || !PlayerPhysics.isOnGround(this) || action != PlayerAction.IDLE
+                || !isBallOnOwnSide(ball.x) && (redSide ? ball.vx >= 0 : ball.vx <= 0)) {
+            return FirstBallWindow.NONE;
+        }
+        double left = x + attackHitBox.offsetX;
+        int first = -1;
+        int last = -1;
+        for (int frame = 1; frame <= MAX_JUMP_FRAMES; frame++) {
             double gravityTravel = GameConfig.GRAVITY * frame * (frame + 1) / 2;
             double bx = ball.x + ball.vx * frame;
             double by = ball.y + ball.vy * frame + gravityTravel;
             double py = y + GameConfig.MB_JUMP_VELOCITY_Y * frame + gravityTravel;
-            if (py > GameConfig.FLOOR_Y - imageHeight || by + ball.radius >= GameConfig.FLOOR_Y) break;
-            if (redSide ? bx >= GameConfig.NET_X : bx <= GameConfig.NET_X) continue;
-            double left = x + attackHitBox.offsetX;
-            double top = py + attackHitBox.offsetY;
-            double dx = bx - Math.max(left, Math.min(bx, left + attackHitBox.width));
-            double dy = by - Math.max(top, Math.min(by, top + attackHitBox.height));
-            if (dx * dx + dy * dy <= ball.radius * ball.radius) return frame;
+            if (py > GameConfig.FLOOR_Y - imageHeight || by + ball.radius >= GameConfig.FLOOR_Y
+                    || netHitBox.intersectsCircle(bx, by, ball.radius)) break;
+            if (frame < AttackReach.MIN_PRESS_AGAIN_FRAMES || !isBallOnOwnSide(bx)) continue;
+            if (attackHitBox.overlapsAt(left, py + attackHitBox.offsetY, bx, by, ball.radius)) {
+                if (first < 0) first = frame;
+                last = frame;
+            } else if (first >= 0) break;
         }
-        return -1;
+        return first < 0 ? FirstBallWindow.NONE : new FirstBallWindow(first, last);
     }
 
-    private boolean isBallOnOwnSide(Ball ball) {
-        return ball != null && (redSide ? ball.x < GameConfig.NET_X : ball.x > GameConfig.NET_X);
+    private boolean isBallOnOwnSide(double ballX) {
+        return redSide ? ballX < GameConfig.NET_X : ballX > GameConfig.NET_X;
     }
 
     public boolean isHeadBlockHitBoxActive() {

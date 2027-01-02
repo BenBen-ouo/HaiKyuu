@@ -88,7 +88,8 @@ public class RallyContactHandler {
                 continue;
             }
 
-            if (collidePlayer(player, target, redSide, hitCount, input)) {
+            boolean quickSet = player instanceof Setter && hitCount == 1 && input.spikeShort;
+            if (collidePlayer(player, target, redSide, hitCount, quickSet)) {
                 if (redSide == model.getServeHandler().isRedServing()
                         && !model.isServeReceptionComplete()
                         && model.getServeHandler().hasLaunchedServe()) {
@@ -100,7 +101,7 @@ public class RallyContactHandler {
                 model.spikeEffect.stopSpikeTrail();
 
                 handleTouchAnimation(player, hitCount);
-                model.recordRegularHit(redSide, player);
+                model.recordRegularHit(redSide, player, quickSet);
                 break;
             }
         }
@@ -158,18 +159,7 @@ public class RallyContactHandler {
             return false;
         }
 
-        double jumpStartCenterX = player.getAttackTakeoffCenterX();
-        if (Double.isNaN(jumpStartCenterX)) {
-            return false;
-        }
-
-        if (redSide) {
-            // 紅隊在左側：起跳中心在線上或更靠近網子時違規。
-            return jumpStartCenterX >= GameConfig.NET_X - GameConfig.THREE_METER_PX;
-        }
-
-        // 藍隊在右側：起跳中心在線上或更靠近網子時違規。
-        return jumpStartCenterX <= GameConfig.NET_X + GameConfig.THREE_METER_PX;
+        return BackPlayer.isInsideThreeMeterLine(player.getAttackTakeoffCenterX(), redSide);
     }
 
     private boolean canSpike(Player player) {
@@ -296,13 +286,13 @@ public class RallyContactHandler {
     }
 
     private boolean collidePlayer(Player player, BallTarget target, boolean redSide,
-                                  int hitCountBeforeTouch, TeamInput input) {
+                                  int hitCountBeforeTouch, boolean quickSet) {
         if (!player.intersectsBall(model.ball)) {
             return false;
         }
 
         pushBallOutsidePlayer(player);
-        if (player instanceof Setter && hitCountBeforeTouch == 1 && input.spikeShort) {
+        if (quickSet) {
             setQuickAttackBallVelocity(redSide);
         } else if (player instanceof Setter && hitCountBeforeTouch < 2) {
             setSetterBallVelocity(target);
