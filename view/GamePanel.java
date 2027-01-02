@@ -120,15 +120,18 @@ public final class GamePanel extends JPanel {
             while (!Thread.currentThread().isInterrupted()) {
                 long lateNanos = System.nanoTime() - schedule.nextDeadlineNanos();
                 TimingDiagnostics.sample(TimingDiagnostics.Metric.UPDATE_LATE, Math.max(0, lateNanos));
-                long updateStarted = TimingDiagnostics.begin();
-                long controllerStarted = TimingDiagnostics.beginDetail();
-                controller.update();
-                TimingDiagnostics.end(TimingDiagnostics.Metric.CONTROLLER, controllerStarted);
-                long captureStarted = TimingDiagnostics.beginDetail();
-                publishFrame();
-                TimingDiagnostics.end(TimingDiagnostics.Metric.CAPTURE, captureStarted);
-                TimingDiagnostics.end(TimingDiagnostics.Metric.UPDATE, updateStarted);
-                repaint();
+                // 暫停時保留最後一份快照。按鈕、視窗露出等 Swing 事件仍可要求重繪。
+                if (networkView != null || !controller.isPaused()) {
+                    long updateStarted = TimingDiagnostics.begin();
+                    long controllerStarted = TimingDiagnostics.beginDetail();
+                    controller.update();
+                    TimingDiagnostics.end(TimingDiagnostics.Metric.CONTROLLER, controllerStarted);
+                    long captureStarted = TimingDiagnostics.beginDetail();
+                    publishFrame();
+                    TimingDiagnostics.end(TimingDiagnostics.Metric.CAPTURE, captureStarted);
+                    TimingDiagnostics.end(TimingDiagnostics.Metric.UPDATE, updateStarted);
+                    repaint();
+                }
 
                 if (schedule.completeTick(System.nanoTime())) {
                     TimingDiagnostics.count(TimingDiagnostics.Counter.UPDATE_CATCH_UP);

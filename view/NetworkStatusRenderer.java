@@ -12,6 +12,14 @@ import java.awt.Graphics2D;
 import model.GameConfig;
 
 public class NetworkStatusRenderer {
+    private static final Font CONNECTION_FONT = new Font("Microsoft JhengHei", Font.BOLD, 20);
+    private static final Font RESET_FONT = new Font("Microsoft JhengHei", Font.BOLD, 24);
+    private static final Color CONNECTED_BORDER = new Color(30, 130, 70);
+    private static final Color WAITING_BORDER = new Color(200, 80, 30);
+    private static final Color CONNECTED_FILL = new Color(225, 250, 232);
+    private static final Color WAITING_FILL = new Color(255, 236, 220);
+    private static final AlphaComposite CONNECTION_COMPOSITE = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.9f);
+
     public void draw(Graphics2D g, RenderFrame.Connection networkView) {
         if (networkView == null) {
             return;
@@ -22,16 +30,16 @@ public class NetworkStatusRenderer {
 
     private void drawConnectionMessage(Graphics2D g, RenderFrame.Connection networkView) {
         String text = networkView.message();
-        g.setFont(new Font("Microsoft JhengHei", Font.BOLD, 20));
+        g.setFont(CONNECTION_FONT);
         FontMetrics metrics = g.getFontMetrics();
         int width = metrics.stringWidth(text) + 28;
         int height = metrics.getHeight() + 18;
         int x = GameConfig.SCREEN_WIDTH / 2 - width / 2;
         int y = 55;
 
-        Color border = networkView.connected() ? new Color(30, 130, 70) : new Color(200, 80, 30);
-        Color fill = networkView.connected() ? new Color(225, 250, 232) : new Color(255, 236, 220);
-        g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.9f));
+        Color border = networkView.connected() ? CONNECTED_BORDER : WAITING_BORDER;
+        Color fill = networkView.connected() ? CONNECTED_FILL : WAITING_FILL;
+        g.setComposite(CONNECTION_COMPOSITE);
         g.setColor(fill);
         g.fillRoundRect(x, y, width, height, 16, 16);
         g.setComposite(AlphaComposite.SrcOver);
@@ -47,7 +55,7 @@ public class NetworkStatusRenderer {
             return;
         }
 
-        g.setFont(new Font("Microsoft JhengHei", Font.BOLD, 24));
+        g.setFont(RESET_FONT);
         FontMetrics metrics = g.getFontMetrics();
         int width = metrics.stringWidth(text) + 36;
         int height = metrics.getHeight() + 20;

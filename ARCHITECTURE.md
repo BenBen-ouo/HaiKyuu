@@ -68,6 +68,8 @@ model 子模組 → model 與必要的 model 子模組
 - Java 原始碼為 Main 與 `controller/`、`model/`、`network/`、`view/`；測試與工具各在 `tests/`、`tools/`。
 - `NetworkSyncTest` 宣告 package network，以測試傳輸邊界；其他 Java 測試仍在未命名 package。
 - `assets/images/` 由 AssetLoader 優先從 JAR 載入，再回退開發目錄；圖片不再作為攔網碰撞階段的判斷來源。
+- GUI 啟動時由 `AssetLoader.preloadGameImages()` 在連線前解碼球與兩隊角色圖，整個 JVM 共用，獨立 Server 不載入。新增角色素材時同步更新預載清單。角色使用預設尺寸且畫面只做整數平移或水平鏡像時可使用預縮圖。HiDPI 縮放、指定插值及旋轉球沿用原圖。
+- `SpikeEffectRenderer` 在原世界座標繪製煙霧，依各形狀的最大頂點半徑、反鋸齒與濾鏡邊界決定清除、5×5 模糊及合成範圍。兩張 ARGB 畫布重用，畫面外的區域不參與合成。軌跡樣式依隊伍及精確生命比例重用，除錯網框依快照幾何更新。這些快取由繪圖端管理。
 - GameConfig 是全域調參入口，Team 管理角色碰撞框，Renderer 管理外觀。起跳 Y 參數以 `*_JUMP_VELOCITY_Y` 命名，保留使用者原數值。
 - 發球／扣球的正值水平速率以 `HORIZONTAL_SPEED` 命名，帶符號垂直分量以 `VELOCITY_Y` 命名；ServeType 也分開描述速率與分量，沒有改數值或球路。
 - AppVersion 是遊戲／發行版本來源；UdpCodec 的協定版本是不同概念。遊戲版本讀取 AppVersion，協定版本為 12。
@@ -148,7 +150,7 @@ FixedTickSchedule 限制補跑，不放大物理步長。更新失敗明確回�
 
 ## 9. 錯誤、輸入與診斷
 
-本地雙人與 AI 對戰的暫停由 GameController 持有，與 update 共用鎖定，避免 EDT 按鈕切換時模型仍更新。暫停期間不呼叫模型或 AI；GamePanel 保留繪圖迴圈並顯示確認繼續面板，NetworkView 模式不建立此控制項。KeyboardController 的 suspended／blockedUntilRelease 阻擋暫停前及期間的按鍵重複事件，放開再按後恢復。遊戲畫面不另繪製玩家／機器人對戰標籤；左上角 Pause 僅供本地模式使用。
+本地雙人與 AI 對戰的暫停由 GameController 持有，與 update 共用鎖定，避免 EDT 按鈕切換時模型仍更新。暫停期間 GamePanel 維持 tick 排程，略過更新、擷取快照及主動重繪。按鈕和視窗事件仍可用最後一份快照重繪。NetworkView 模式不提供暫停，持續同步。KeyboardController 的 suspended／blockedUntilRelease 阻擋暫停前及期間的按鍵重複事件，放開再按後恢復。遊戲畫面不另繪製玩家／機器人對戰標籤，左上角 Pause 僅供本地模式使用。
 
 一般第三球（後排、WS、Setter）在 RallyContactHandler 計算原速度後，才交 NetClearanceTrajectory 檢查近網路徑；只有原軌跡確定撞網且球心位於距網三米範圍內，才以離散幀重新求通過原目標點的 vx／vy，並檢查實際網子形狀、球半徑、淨空與世界上緣。已可過網、遠網及前兩球不修正。使用者已確認：極端貼網且保留目標與現有世界邊界時無解，保留原球路與正常觸網判定，不移球或改落點。這是本次明確的無解政策，不變更 BallTrajectory 原有降級。
 
@@ -196,7 +198,21 @@ FixedTickSchedule 限制補跑，不放大物理步長。更新失敗明確回�
 | 近網一般第三球 | ThirdTouchTrajectoryTest，已接打包 | 左右後排／WS／Setter 實際觸球、越網、保留目標、已可過網／遠網不改，以及無解時維持正常觸網政策。 |
 | 發行回復 | ReleaseReplacementTest.ps1，已接打包 | 正常替換、舊 ZIP 鎖住及新 ZIP 鎖住失敗；不是所有 OS 故障注入。 |
 | 素材與發行 | PackagingSmokeTest、JAR／ZIP 清單，已接打包 | 隔離目錄驗證素材；無 Java Windows 人工驗收仍另列。 |
-| 效能 | RefactorBenchmark，手動入口 | 同機小型比較，不冒充 GPU、實體視窗或長時間壓測。 |
+| 繪圖 | RenderWarmupTest、PackagingSmokeTest，已接打包 | 驗證預熱、煙霧邊界與殘影、除錯框更新，以及 JAR 角色圖預載與鏡像像素。 |
+| 效能 | RefactorBenchmark、view.RenderBenchmark，手動入口 | 後者分開量測快照和離屏繪製。藍方場景含鏡像及連線提示，未包含傳輸、Swing 排隊或螢幕顯示。 |
+
+繪圖比較使用相同 JDK、字型、素材與基準程式，各版分別編譯到獨立目錄。以下以 `build/render` 為例。
+
+```powershell
+javac -encoding UTF-8 -d build/render Main.java tests/RenderBenchmark.java
+if ($LASTEXITCODE) { throw 'Compilation failed' }
+java '-Djava.awt.headless=true' -Xbatch -cp build/render view.RenderBenchmark pixels
+if ($LASTEXITCODE) { throw 'Pixel capture failed' }
+java '-Djava.awt.headless=true' -Xbatch -cp build/render view.RenderBenchmark
+if ($LASTEXITCODE) { throw 'Render benchmark failed' }
+```
+
+`pixels` 輸出固定場景每幀完整 ARGB 的 SHA-256，前後版本應逐行相同。效能模式各場景預熱 80 次、取樣 240 次，建議比較三個新 JVM 的中位數。耗時單位為 ms，`late` 計算超過單 tick 預算的樣本，`bytes` 為量測執行緒平均每次配置量，`gc` 為取樣期間全 JVM 回收次數。首次動作與開局準備另列。
 
 沒有 CI，未以文件要求冒充已啟用的自動檢查。
 

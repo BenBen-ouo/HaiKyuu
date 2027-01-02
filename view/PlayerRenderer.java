@@ -6,6 +6,7 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.Font;
+import java.awt.RenderingHints;
 import java.awt.geom.Path2D;
 import model.GameConfig;
 import model.SideRules;
@@ -18,9 +19,9 @@ public final class PlayerRenderer {
     private static final Color BLUE_HITBOX_STROKE = new Color(0, 60, 220);
     private static final Color ATTACK_HITBOX_FILL = new Color(255, 190, 0, 80);
     private static final Color ATTACK_HITBOX_STROKE = new Color(255, 140, 0);
-    private static final float REGULAR_ALPHA = .45f;
-    private static final float BLOCK_ALPHA = .55f;
-    private static final int HITBOX_STROKE_WIDTH = 2;
+    private static final AlphaComposite REGULAR_FILL = AlphaComposite.SrcOver.derive(.45f);
+    private static final AlphaComposite BLOCK_FILL = AlphaComposite.SrcOver.derive(.55f);
+    private static final BasicStroke HITBOX_STROKE = new BasicStroke(2);
     private static final int FALLBACK_BODY_ARC = 14;
     private static final Font BLOCK_TOUCH_FONT = new Font("Arial", Font.BOLD, 16);
     private static final String BLOCK_TOUCH_TEXT = "\\ touch ! /";
@@ -35,7 +36,9 @@ public final class PlayerRenderer {
     public void draw(Graphics2D g, RenderFrame.PlayerImage player) {
         int x = (int) Math.round(player.x());
         int y = (int) Math.round(player.y());
-        Image image = assets.get(player.assetName());
+        Image image = player.width() == GameConfig.PLAYER_IMAGE_WIDTH
+                && player.height() == GameConfig.PLAYER_IMAGE_HEIGHT && canUseSprite(g)
+                ? assets.playerSprite(player.assetName()) : assets.get(player.assetName());
         if (image != null) {
             g.drawImage(image, player.mirrorImage() ? x + player.width() : x, y,
                     player.mirrorImage() ? -player.width() : player.width(), player.height(), null);
@@ -46,10 +49,21 @@ public final class PlayerRenderer {
         if (!DebugSettings.areHitBoxesVisible()) return;
         Color fill = player.redSide() ? RED_HITBOX_FILL : BLUE_HITBOX_FILL;
         Color stroke = player.redSide() ? RED_HITBOX_STROKE : BLUE_HITBOX_STROKE;
-        drawBox(g, player.regular(), fill, stroke, REGULAR_ALPHA, false);
+        drawBox(g, player.regular(), fill, stroke, REGULAR_FILL, false);
         if (player.block() != null) drawHand(g, player.block(), player.redSide(), fill);
-        drawBox(g, player.head(), fill, Color.BLACK, BLOCK_ALPHA, true);
-        drawBox(g, player.attack(), ATTACK_HITBOX_FILL, ATTACK_HITBOX_STROKE, REGULAR_ALPHA, false);
+        drawBox(g, player.head(), fill, Color.BLACK, BLOCK_FILL, true);
+        drawBox(g, player.attack(), ATTACK_HITBOX_FILL, ATTACK_HITBOX_STROKE, REGULAR_FILL, false);
+    }
+
+    /** 只在整數平移與水平鏡像下使用預縮圖，避免 HiDPI 或插值造成二次取樣。 */
+    private static boolean canUseSprite(Graphics2D g) {
+        var t = g.getTransform();
+        return Math.abs(t.getScaleX()) == 1 && t.getScaleY() == 1
+                && t.getShearX() == 0 && t.getShearY() == 0
+                && t.getTranslateX() == Math.rint(t.getTranslateX())
+                && t.getTranslateY() == Math.rint(t.getTranslateY())
+                && g.getRenderingHint(RenderingHints.KEY_INTERPOLATION) == null
+                && g.getRenderingHint(RenderingHints.KEY_RENDERING) != RenderingHints.VALUE_RENDER_QUALITY;
     }
 
     private void drawHand(Graphics2D g, RenderFrame.Hand hand, boolean redSide, Color fill) {
@@ -63,12 +77,12 @@ public final class PlayerRenderer {
         try {
             layer.translate(hand.centerX(), hand.centerY());
             layer.scale(SideRules.directionTowardOpponent(redSide), 1);
-            layer.setComposite(AlphaComposite.SrcOver.derive(BLOCK_ALPHA));
+            layer.setComposite(BLOCK_FILL);
             layer.setColor(fill);
             layer.fill(outline);
             layer.setComposite(AlphaComposite.SrcOver);
             layer.setColor(Color.BLACK);
-            layer.setStroke(new BasicStroke(HITBOX_STROKE_WIDTH));
+            layer.setStroke(HITBOX_STROKE);
             layer.draw(outline);
         } finally {
             layer.dispose();
@@ -76,7 +90,7 @@ public final class PlayerRenderer {
     }
 
     private void drawBox(Graphics2D g, RenderFrame.Box box, Color fill, Color stroke,
-            float alpha, boolean ellipse) {
+            AlphaComposite composite, boolean ellipse) {
         if (box == null) return;
         Graphics2D layer = (Graphics2D) g.create();
         try {
@@ -87,12 +101,12 @@ public final class PlayerRenderer {
             int width = (int) Math.round(box.width());
             int height = (int) Math.round(box.height());
             layer.setColor(fill);
-            layer.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, alpha));
+            layer.setComposite(composite);
             if (ellipse) layer.fillOval(x, y, width, height);
             else layer.fillRoundRect(x, y, width, height, box.arcWidth(), box.arcHeight());
             layer.setComposite(AlphaComposite.SrcOver);
             layer.setColor(stroke);
-            layer.setStroke(new BasicStroke(HITBOX_STROKE_WIDTH));
+            layer.setStroke(HITBOX_STROKE);
             if (ellipse) layer.drawOval(x, y, width, height);
             else layer.drawRoundRect(x, y, width, height, box.arcWidth(), box.arcHeight());
         } finally {
