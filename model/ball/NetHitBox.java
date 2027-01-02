@@ -76,24 +76,29 @@ public final class NetHitBox {
     }
 
     public boolean intersectsBall(Ball ball) {
+        return intersectsCircle(ball.x, ball.y, ball.radius);
+    }
+
+    /** 自由飛行預測與實際碰網共用網頂半圓及網身。 */
+    public boolean intersectsCircle(double x, double y, double ballRadius) {
         // 網子底部預設與地板重合，不需要處理球從下方撞網的情況。
-        if (ball.y > getBottom()) {
+        if (y > getBottom()) {
             return false;
         }
 
         double radius = getTopRadius();
-        if (ball.y < topY + radius) {
-            double dx = ball.x - centerX;
-            double dy = ball.y - (topY + radius);
-            double contactDistance = ball.radius + radius;
+        if (y < topY + radius) {
+            double dx = x - centerX;
+            double dy = y - (topY + radius);
+            double contactDistance = ballRadius + radius;
             return dx * dx + dy * dy <= contactDistance * contactDistance;
         }
 
-        double nearestX = Math.max(getLeft(), Math.min(ball.x, getRight()));
-        double nearestY = Math.max(topY + radius, Math.min(ball.y, getBottom()));
-        double dx = ball.x - nearestX;
-        double dy = ball.y - nearestY;
+        double nearestX = Math.max(getLeft(), Math.min(x, getRight()));
+        double nearestY = Math.max(topY + radius, Math.min(y, getBottom()));
+        double dx = x - nearestX;
+        double dy = y - nearestY;
 
-        return dx * dx + dy * dy <= ball.radius * ball.radius;
+        return dx * dx + dy * dy <= ballRadius * ballRadius;
     }
 }

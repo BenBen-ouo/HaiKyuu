@@ -21,6 +21,7 @@ public class CourtRenderer {
     private static final int GUIDE_BASELINE_Y_PX = 20;
     private static final int GUIDE_RIGHT_MARGIN_PX = 12;
     private static final Font GUIDE_FONT = new Font("Arial", Font.PLAIN, 12);
+    private static final BasicStroke COURT_LINES = new BasicStroke(GameConfig.COURT_LINE_WIDTH);
     private static final Shape NET_SHAPE = new NetHitBox().getShape();
 
     public void draw(Graphics2D g) {
@@ -78,7 +79,7 @@ public class CourtRenderer {
         int centerX = GameConfig.SCREEN_WIDTH / 2;
 
         g.setColor(Color.WHITE);
-        g.setStroke(new BasicStroke(GameConfig.COURT_LINE_WIDTH));
+        g.setStroke(COURT_LINES);
         g.drawLine(0, floorY, GameConfig.SCREEN_WIDTH, floorY);
         g.drawLine(centerX, floorY, centerX, GameConfig.SCREEN_HEIGHT);
         int threeMeter = (int) GameConfig.THREE_METER_PX;

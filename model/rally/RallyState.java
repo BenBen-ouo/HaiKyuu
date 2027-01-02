@@ -15,6 +15,8 @@ public class RallyState {
     private Player blueLastHitter = null;
     private Boolean lastHitTeam = null;
     private boolean lastTouchWasBlock = false;
+    // 與最後觸球方一起保留到下一觸或新球，不隨網心的計次重設清除。
+    private boolean lastTouchWasQuickSet;
 
     // 記錄本回合是否有舉球接觸（用於限制舉球只能碰一次）
     private boolean redSetterTouched = false;
@@ -40,7 +42,7 @@ public class RallyState {
 
     public void resetAll() {
         resetCounters();
-        lastHitTeam = null;
+        setLastHitTeam(null);
     }
 
     public int getHitCount(boolean redSide) {
@@ -61,6 +63,11 @@ public class RallyState {
 
     public void setLastHitTeam(Boolean team) {
         lastHitTeam = team;
+        lastTouchWasQuickSet = false;
+    }
+
+    public boolean wasLastTouchQuickSet() {
+        return lastTouchWasQuickSet;
     }
 
     public boolean wasLastTouchBlock() {
@@ -89,6 +96,7 @@ public class RallyState {
         blueHitCount = Math.max(0, snapshot.blue().hitCount());
         lastHitTeam = snapshot.lastHitTeam();
         lastTouchWasBlock = snapshot.lastTouchWasBlock();
+        lastTouchWasQuickSet = snapshot.lastTouchWasQuickSet();
         redLastHitter = playerAt(redTeam, snapshot.red().lastHitterIndex());
         blueLastHitter = playerAt(blueTeam, snapshot.blue().lastHitterIndex());
         redSetterTouched = snapshot.red().setterTouched();
@@ -104,9 +112,10 @@ public class RallyState {
         return index >= 0 && index < players.length ? players[index] : null;
     }
 
-    public void recordHit(boolean redSide, Player hitter, boolean counts) {
+    public void recordHit(boolean redSide, Player hitter, boolean counts, boolean quickSet) {
         lastHitTeam = redSide;
         lastTouchWasBlock = false;
+        lastTouchWasQuickSet = quickSet;
 
         if (redSide) {
             redLastHitter = hitter;
@@ -130,7 +139,7 @@ public class RallyState {
     }
 
     public void recordBlock(boolean redSide, Player blocker) {
-        lastHitTeam = redSide;
+        setLastHitTeam(redSide);
         lastTouchWasBlock = true;
 
         if (redSide) {

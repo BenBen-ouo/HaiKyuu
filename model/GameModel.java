@@ -11,6 +11,7 @@ import model.ball.Ball;
 import model.ball.NetHitBox;
 import model.effect.SpikeEffect;
 import model.effect.BlockTouchEffect;
+import model.player.AttackReach;
 import model.player.BackActionResolver;
 import model.player.Player;
 import model.player.Setter;
@@ -30,8 +31,8 @@ public final class GameModel {
     public Ball ball = new Ball(GameConfig.SCREEN_WIDTH / 2.0, INITIAL_BALL_CENTER_Y);
     public final NetHitBox netHitBox = new NetHitBox();
 
-    public Team redTeam = new Team(true);
-    public Team blueTeam = new Team(false);
+    public Team redTeam = new Team(true, netHitBox);
+    public Team blueTeam = new Team(false, netHitBox);
 
     public int redScore = 0;
     public int blueScore = 0;
@@ -100,8 +101,8 @@ public final class GameModel {
         matchOver = false;
         matchWinnerRed = null;
         ball = new Ball(GameConfig.SCREEN_WIDTH / 2.0, INITIAL_BALL_CENTER_Y);
-        redTeam = new Team(true);
-        blueTeam = new Team(false);
+        redTeam = new Team(true, netHitBox);
+        blueTeam = new Team(false, netHitBox);
         serveHandler.reset();
         transientMessage = null;
         transientMessageTimer = 0;
@@ -264,17 +265,20 @@ public final class GameModel {
     }
     public void recordHit(boolean redSide, Player hitter, ContactEvent.Route route) {
         if (matchOver) return;
-        recordContact(redSide, hitter, true);
+        recordContact(redSide, hitter, true, false);
         contactLog.record(redSide ? redTeam : blueTeam, hitter, getHitCount(redSide), ContactEvent.Kind.ATTACK, route, ball);
     }
 
     public void recordRegularHit(boolean redSide, Player hitter) {
-        recordRegularContact(redSide, hitter, ContactEvent.Kind.REGULAR);
+        recordRegularHit(redSide, hitter, false);
+    }
+    public void recordRegularHit(boolean redSide, Player hitter, boolean quickSet) {
+        recordRegularContact(redSide, hitter, ContactEvent.Kind.REGULAR, quickSet);
     }
     public void recordAirSet(boolean redSide, Player hitter) {
-        recordRegularContact(redSide, hitter, ContactEvent.Kind.AIR_SET);
+        recordRegularContact(redSide, hitter, ContactEvent.Kind.AIR_SET, false);
     }
-    private void recordRegularContact(boolean redSide, Player hitter, ContactEvent.Kind kind) {
+    private void recordRegularContact(boolean redSide, Player hitter, ContactEvent.Kind kind, boolean quickSet) {
         if (matchOver) return;
         preparePossession(redSide);
         redAttackLocked = false;
@@ -286,14 +290,14 @@ public final class GameModel {
         }
 
         boolean firstRegularTouch = serveReceptionComplete && getHitCount(redSide) == 0;
-        recordContact(redSide, hitter, serveReceptionComplete);
+        recordContact(redSide, hitter, serveReceptionComplete, quickSet);
         contactLog.record(redSide ? redTeam : blueTeam, hitter, getHitCount(redSide), kind, ContactEvent.Route.FREE_BALL, ball);
         if (firstRegularTouch) {
             (redSide ? blueTeam : redTeam).quickAttacker.beginOpponentReceiveCycle();
         }
     }
 
-    private void recordContact(boolean redSide, Player hitter, boolean counts) {
+    private void recordContact(boolean redSide, Player hitter, boolean counts, boolean quickSet) {
         if (matchOver) return;
 
         preparePossession(redSide);
@@ -301,7 +305,7 @@ public final class GameModel {
         pendingTouchOutWinner = null;
         resetTeamContacts(!redSide);
 
-        rallyState.recordHit(redSide, hitter, counts);
+        rallyState.recordHit(redSide, hitter, counts, quickSet);
         ballContactThisFrame = true;
         if (hitter instanceof Setter) {
             setterContactThisFrame = true;
@@ -355,6 +359,9 @@ public final class GameModel {
         blueInput.opponentHasFirstRegularTouch = getHitCount(true) > 0;
         configureAttackInput(redInput, redTeam, true);
         configureAttackInput(blueInput, blueTeam, false);
+        // 過網會清除攔網紀錄。若幀初尚不可攔，不能回溯到重設前再攔一次。
+        boolean redHands = redTeam.quickAttacker.isBlockHitBoxActive() && !hasBlocked(true);
+        boolean blueHands = blueTeam.quickAttacker.isBlockHitBoxActive() && !hasBlocked(false);
         updateTeams(redInput, blueInput);
         boolean airSetContact = contactHandler.tryAirSetContact(redTeam, true)
                 || contactHandler.tryAirSetContact(blueTeam, false);
@@ -369,7 +376,7 @@ public final class GameModel {
 
         updateBallIfNeeded();
         if (!airSetContact) {
-            collideTeamsIfAllowed(redInput, blueInput);
+            collideTeamsIfAllowed(redInput, blueInput, redHands, blueHands);
         }
 
         if (ballLandedThisFrame) {
@@ -445,6 +452,28 @@ public final class GameModel {
         input.lastHitter = lastHitter;
         input.canBackAirSet = secondTouch && lastHitter != team.backPlayer;
         input.canWingAirSet = secondTouch && lastHitter != team.wingSpiker;
+        input.canMbAttackFirstBall = input.mbActionPressed && canMbAttackFirstBall(redSide);
+    }
+
+    /** 一般送球可提前準備攻擊。對手扣球過網會清掉觸球次數，仍可由最後觸球方及扣球鎖定辨認。 */
+    public boolean canMbAttackFirstBall(boolean redSide) {
+        Team team = redSide ? redTeam : blueTeam;
+        Boolean lastSide = getLastHitTeam();
+        boolean opponentSpike = lastSide != null && lastSide != redSide
+                && isAttackLocked(!redSide) && !rallyState.wasLastTouchBlock();
+        if (!serveReceptionComplete || scorer.isRallyOver() || matchOver || getHitCount(redSide) != 0
+                || opponentSpike || isAttackLocked(redSide) || getLastHitter(redSide) == team.quickAttacker) {
+            return false;
+        }
+        // 快配即使無人出手也要等球心進入本場。網心已清除觸球次數，須先檢查最後一觸。
+        if (lastSide != null && lastSide != redSide && rallyState.wasLastTouchQuickSet()) {
+            return redSide ? ball.x < GameConfig.NET_X : ball.x > GameConfig.NET_X;
+        }
+        // 雙方更新前，以同一幀的球權和公開站位判斷，保留攻方稍後才起跳的機會。
+        int touches = getHitCount(!redSide);
+        if (lastSide == null || lastSide == redSide || touches == 0 || touches >= 3) return true;
+        return !AttackReach.canAttackBeforeCrossing(redSide ? blueTeam : redTeam,
+                getLastHitter(!redSide), ball, netHitBox);
     }
 
     private void updateTeams(TeamInput redInput, TeamInput blueInput) {
@@ -467,13 +496,14 @@ public final class GameModel {
         }
     }
 
-    private void collideTeamsIfAllowed(TeamInput redInput, TeamInput blueInput) {
+    private void collideTeamsIfAllowed(TeamInput redInput, TeamInput blueInput,
+            boolean redHands, boolean blueHands) {
         if (scorer.isRallyOver()) {
             return;
         }
 
         if (serveHandler.canTeamCollideWithBall(true)) {
-            contactHandler.collideTeam(redTeam, true, redInput);
+            contactHandler.collideTeam(redTeam, true, redInput, redHands && canSweepBall());
         }
 
         if (scorer.isRallyOver()) {
@@ -481,8 +511,13 @@ public final class GameModel {
         }
 
         if (serveHandler.canTeamCollideWithBall(false)) {
-            contactHandler.collideTeam(blueTeam, false, blueInput);
+            contactHandler.collideTeam(blueTeam, false, blueInput, blueHands && canSweepBall());
         }
+    }
+
+    // 碰網或前一隊已改變球速後，不能拿新速度倒推本幀來球。
+    private boolean canSweepBall() {
+        return serveHandler.shouldUpdateBall() && !ballHitNetThisFrame && !ballContactThisFrame && !ballLandedThisFrame;
     }
 
     private void resetCountersIfBallCrossesNet() {
@@ -533,7 +568,8 @@ public final class GameModel {
         return new RallyContactSnapshot(
                 rallyState.captureTeamContacts(true, redTeam, redAttackLocked),
                 rallyState.captureTeamContacts(false, blueTeam, blueAttackLocked),
-                rallyState.getLastHitTeam(), rallyState.wasLastTouchBlock(), serveReceptionComplete);
+                rallyState.getLastHitTeam(), rallyState.wasLastTouchBlock(), rallyState.wasLastTouchQuickSet(),
+                serveReceptionComplete);
     }
 
     public void applyNetworkRallyContactState(RallyContactSnapshot snapshot) {

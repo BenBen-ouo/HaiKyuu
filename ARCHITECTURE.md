@@ -68,9 +68,11 @@ model 子模組 → model 與必要的 model 子模組
 - Java 原始碼為 Main 與 `controller/`、`model/`、`network/`、`view/`；測試與工具各在 `tests/`、`tools/`。
 - `NetworkSyncTest` 宣告 package network，以測試傳輸邊界；其他 Java 測試仍在未命名 package。
 - `assets/images/` 由 AssetLoader 優先從 JAR 載入，再回退開發目錄；圖片不再作為攔網碰撞階段的判斷來源。
+- GUI 啟動時由 `AssetLoader.preloadGameImages()` 在連線前解碼球與兩隊角色圖，整個 JVM 共用，獨立 Server 不載入。新增角色素材時同步更新預載清單。角色使用預設尺寸且畫面只做整數平移或水平鏡像時可使用預縮圖。HiDPI 縮放、指定插值及旋轉球沿用原圖。
+- `SpikeEffectRenderer` 在原世界座標繪製煙霧，依各形狀的最大頂點半徑、反鋸齒與濾鏡邊界決定清除、5×5 模糊及合成範圍。兩張 ARGB 畫布重用，畫面外的區域不參與合成。軌跡樣式依隊伍及精確生命比例重用，除錯網框依快照幾何更新。這些快取由繪圖端管理。
 - GameConfig 是全域調參入口，Team 管理角色碰撞框，Renderer 管理外觀。起跳 Y 參數以 `*_JUMP_VELOCITY_Y` 命名，保留使用者原數值。
 - 發球／扣球的正值水平速率以 `HORIZONTAL_SPEED` 命名，帶符號垂直分量以 `VELOCITY_Y` 命名；ServeType 也分開描述速率與分量，沒有改數值或球路。
-- AppVersion 是遊戲／發行版本來源；UdpCodec 的協定版本是不同概念。遊戲版本讀取 AppVersion，協定版本為 12。
+- AppVersion 是遊戲／發行版本來源，UdpCodec 的協定版本為 13。
 - 建置／發行／診斷目錄由 .gitignore 排除；不提交 bundled runtime。
 - 沒有建立 Service、Repository、shared/common 或相容層空殼。
 - 實際角色與模型目前沒有對外繼承擴充入口；具體類別使用 final，Player 的建構責任限於角色 package。GamePanel 持有對局執行資源，明確拒絕序列化／反序列化，不以 transient 欄位假裝可還原對局。
@@ -91,6 +93,15 @@ model 子模組 → model 與必要的 model 子模組
 6. 發球幀旗標、特效與暫時訊息更新。
 
 A：同幀優先順序保留，公平性調整不在本輪；不能由現有順序推定一定公平或一定不公平。
+
+#### MB 手部曲面攔網
+
+使用者確認的目標是讓 D／← 平打擦過指尖後更容易飛出攔網方底線。只有 HANDS_EXTENDED 使用曲面，舉手及縮手的頭部圓框、計次、反彈速率設定與實際落地才判 TOUCH OUT 的規則維持原樣。此階段未加入 S／↓ 傾斜操作。
+
+- `Team` 的 `BLOCK_HITBOX_CURVATURE` 為手掌中段偏移量（像素），正值朝對手凸出、負值內凹。`BLOCK_HITBOX_TIP_CURVATURE` 為指尖往己方收回的像素數，`BLOCK_HITBOX_TIP_RATIO` 控制指尖彎曲範圍。兩個偏移量都設為 0 即為直掌，兩端仍為圓形。
+- `BlockHitBox` 依尺寸與角度建立不可變的 `BlockSurface`，以等寬線段及圓端逼近曲面。正式判定、AI 的 `ReboundForecast` 和 F3 除錯顯示共用中心線及寬度。藍方使用鏡像，Client 只依權威動作顯示，無須新增 UDP 欄位。
+- 連續可攔且球自由飛行時，依球與手的相對位移找幀內最早接觸。剛伸手、過網才解除攔網限制、碰網或同幀已有觸球時，只查當下重疊。`BlockReflection.reflectHand` 依接觸法線反彈，圓端依位置及入射方向減少法線分量，再恢復既定總速率。所有來球共用此規則，沒有按球路抽取出界結果。
+- `BlockReflectionTest` 驗證曲率、掃掠、分離及速率，`GameplayFlowTest` 驗證碰撞階段和除錯圖，`AiTacticalChoiceTest` 以兩側上升與接近最高點的平打驗證一次擦手、預估落點與實際出界得分。
 
 ### 6.2 網路
 
@@ -133,13 +144,13 @@ codec 拒絕無效事件／控制、非有限或超範圍物理資料、非法�
 | Server 迴圈 | 權威 tick、HELLO／WELCOME、控制、事件與世界快照。 |
 | 網路接收執行緒 | 接收及分類封包；不執行角色／球的更新。 |
 | 重送排程器 | 可靠事件或控制重送與期限；關閉時停止。 |
-| 診斷執行緒 | 程序共用背景 writer；不是每場對局的新服務，故障停用且清空。 |
+| 診斷執行緒 | 啟用時由程序共用一個背景 writer，負責摘要、重要事件與檔案輪替。寫入失敗即停用。 |
 
 FixedTickSchedule 限制補跑，不放大物理步長。更新失敗明確回報並釋放相關資源；長時間運行與 OS／真實網路極端故障仍需實測。
 
 ## 9. 錯誤、輸入與診斷
 
-本地雙人與 AI 對戰的暫停由 GameController 持有，與 update 共用鎖定，避免 EDT 按鈕切換時模型仍更新。暫停期間不呼叫模型或 AI；GamePanel 保留繪圖迴圈並顯示確認繼續面板，NetworkView 模式不建立此控制項。KeyboardController 的 suspended／blockedUntilRelease 阻擋暫停前及期間的按鍵重複事件，放開再按後恢復。遊戲畫面不另繪製玩家／機器人對戰標籤；左上角 Pause 僅供本地模式使用。
+本地雙人與 AI 對戰的暫停由 GameController 持有，與 update 共用鎖定，避免 EDT 按鈕切換時模型仍更新。暫停期間 GamePanel 維持 tick 排程，略過更新、擷取快照及主動重繪。按鈕和視窗事件仍可用最後一份快照重繪。NetworkView 模式不提供暫停，持續同步。KeyboardController 的 suspended／blockedUntilRelease 阻擋暫停前及期間的按鍵重複事件，放開再按後恢復。遊戲畫面不另繪製玩家／機器人對戰標籤，左上角 Pause 僅供本地模式使用。
 
 一般第三球（後排、WS、Setter）在 RallyContactHandler 計算原速度後，才交 NetClearanceTrajectory 檢查近網路徑；只有原軌跡確定撞網且球心位於距網三米範圍內，才以離散幀重新求通過原目標點的 vx／vy，並檢查實際網子形狀、球半徑、淨空與世界上緣。已可過網、遠網及前兩球不修正。使用者已確認：極端貼網且保留目標與現有世界邊界時無解，保留原球路與正常觸網判定，不移球或改落點。這是本次明確的無解政策，不變更 BallTrajectory 原有降級。
 
@@ -147,23 +158,32 @@ FixedTickSchedule 限制補跑，不放大物理步長。更新失敗明確回�
 - Server 用 session token、地址與埠識別對局端點，不是帳號認證或 TLS。
 - 網路技術失敗中止對局，不當作得分；建立連線與等待期間失聯也會逾時，Server 持續回應時可繼續等對手。
 - codec 無效資料回傳 null；不替換為其他有效事件。AssetLoader 的缺圖回退行為保留。
-- TimingDiagnostics 提供入口，DiagnosticLog 擁有有界佇列、writer 及故障停用；磁碟寫入及滿載回報不在遊戲更新執行緒執行。
-- 診斷 schema=2 的檔頭包含遊戲版本、JDK、可用處理器數及最大 heap，不包含 IP 或按鍵。UdpClientTransport 在 socket.receive 返回後、解碼前帶入單調時鐘時間；不可將它當成網卡硬體到包時間。ReceivedWorld 保留時間與同一份不可變快照一起交給更新執行緒；SnapshotTiming 只記錄，不介入快照接受、排序、頻率或模型狀態。
 
-| schema=2 紀錄 | 意義與門檻 |
+### 效能診斷（schema=3）
+
+模式與設定位置見 [README](README.md#卡頓診斷)。`TimingDiagnostics` 啟動共用診斷，房主的 Server 與 Client 合寫 `timing-host-*.log`。其他角色為 `client`、`server`、`local`、`ai`。關閉模式不啟動 writer。檔頭包含角色、模式、版本、JDK、處理器數及最大 heap。紀錄不包含玩家按鍵、IP 或 session token。
+
+`TimingStats` 在短鎖內記錄數值，`DiagnosticLog` 每 10 秒取走一個區間，再於背景排序和寫入。即使快照中斷也會按時輸出。每個項目合併成一行，包含次數、平均、P95、最大值與達門檻次數。P95 使用最近 2048 筆的最近秩，其他統計涵蓋整個區間。耗時包含執行緒排程及 GC 等待。
+
+| 摘要欄位 | 判讀方式 |
 | --- | --- |
-| `snapshot receive gap` | 有效 WorldSnapshot 封包的應用層接收間隔，至少 50 ms；附快照序號及 serverTick |
-| `snapshot apply gap` | 不同新序號真正套用的間隔，至少 50 ms；重套舊快照不重設時間 |
-| `snapshot receive-to-apply` | 該份快照從接收到開始套用的等待，至少 25 ms，包含解碼與排程等待 |
-| `snapshot apply work` | 套用球、角色、接觸狀態及視覺校正的工作耗時，至少 10 ms |
-| `snapshot counts` | 約每 5 秒套用新快照時記錄累計 received／applied；兩者差異也可能來自正常的 latest-only 合併，不代表丟包 |
-| `udp decode` | 接收後解碼耗時，至少 5 ms |
-| `client controller update`／`render snapshot capture` | 模型／輸入更新與建立不可變畫面快照，分別至少 10 ms |
-| `paint background`／`paint court`／`paint players`／`paint ball`／`paint effects`／`paint HUD`／`paint overlay` | Swing 背景、球場、角色、球、特效、比分與提示、連線提示，各階段至少 5 ms |
-| `asset load 檔名` | 圖片首次讀取／解碼／格式轉換，至少 5 ms；快取命中不另記 |
+| `TPS`、`serverTPS`、`paintFPS` | 每秒完成的遊戲更新、Server tick 與 Swing 繪圖次數。無法從 Swing 直接取得螢幕實際顯示率。 |
+| `update`、`server tick`、`paint` | 每次完整工作的耗時，慢幀門檻為一個遊戲 tick。 |
+| `paint gap`、`frame wait` | 兩次繪圖開始時間的間隔（1.5 tick），以及快照發布至 EDT 首次取用的等待（1 tick）。同一畫面重繪不重複計等待，未繪製的快照不取樣。 |
+| `update late`、`server late`、`*_CATCH_UP` | 更新開始時落後期限的時間（25 ms），以及補跑達上限次數。 |
+| `received`、`applied` | 本區間收到的有效本局快照及開始套用的新快照數。只取最新一份、重複及過期資料都可能造成差異。 |
+| `sequenceGaps`、`outOfOrder`、`repeatedHighest` | 從第一份快照起，分別統計超過歷來最高序號時跳過的號碼數、低於最高序號的到達次數、等於最高序號的次數。遲到不回扣缺口，舊序號也可能是重複封包。這些數據不能推算真實丟包率。 |
+| `snapshot receive gap`、`snapshot apply gap` | 收包間隔與不同新快照開始套用的間隔（50 ms）。峰值附序號及 Server tick，重套舊位置不重設基準。 |
+| `snapshot receive-to-apply` | 從 `socket.receive` 返回至開始套用（25 ms），包含解碼和排程等待。接收時間由 `UdpClientTransport` 取樣，隨 `ReceivedWorld` 傳遞。 |
+| `receiveAgeMs`、`applyAgeMs` | 摘要時距上次收包或套用的時間，第一次取樣後才有值。 |
+| `HELLO_RETRY`、`CONTROL_RETRY`、`EVENT_RETRY`、`ABORT_RETRY` | 連線、控制、可靠事件與中止通知的重送嘗試次數，零次省略。Server 合計雙方。 |
 
-舊 `client paint`（至少 25 ms）、更新迴圈與 Server 超時仍保留。以上都是 wall-clock 耗時，不等於純 CPU 工作；GC／排程暫停也可能包含在其中，單方紀錄仍不足以斷定線路丟包或 Server 原因。NetworkSyncTest 驗證收包正常但套用延遲、真正收包間隔、接收後等待、重套舊快照及累計統計；基本測試不建立真實 socket。
-- 連線診斷自動啟用，紀錄在啟動工作目錄的 `diagnostics/`：根目錄 VBS 啟動時在專案根目錄，直接開 EXE 時通常在 `release/HaiKyuu/`。GUI 房主的 Server／Client 共寫 `timing-host-*.log`，訪客使用 `timing-client-*.log`，獨立 Server 使用 `timing-server-*.log`。回報卡頓時提供發生時間及對應檔案；內容記錄更新、繪圖、接球事件超時與快照中斷，不記玩家按鍵或 IP。
+詳細模式另計 Server 模型更新（25 ms）、Controller、畫面快照擷取、接球事件與快照套用（10 ms），以及 UDP 解碼、首次素材讀取與各繪圖階段（5 ms）。分段可能包含在總時間內，不能相加計算卡頓次數。診斷不改封包、快照接受規則、重送或遊戲時序。
+
+- `DiagnosticLog` 僅將重要事件放入有界佇列，滿載記錄 `droppedEvents`。正常結束由 JVM shutdown hook 通知背景執行緒排清並寫出最後區間及累計次數，最多等待 2 秒。強制終止或磁碟故障可能遺失最後資料。
+- `DiagnosticFiles` 按 UTF-8 位元組計算，整批輪替。跨程序目錄鎖保護容量檢查與寫入，檔案鎖保護使用中的紀錄。只清理符合新版名稱、檔頭且未鎖定的一般檔案。舊版本沒有檔案鎖，保留並排除於配額外。空間不足且無法安全清理時停用診斷。
+- `NetworkSyncTest` 驗證收包與套用、跳號和亂序、無新快照時的等待、重送、模式、百分位數、輪替、滿載、故障停用與關閉。
+
 - 發行替換由 ReleaseReplacement.ps1 管理資料夾與 ZIP 回復；保留未完成標記，阻止下次清掉尚待恢復的產物。
 
 ## 10. 架構驗證
@@ -178,7 +198,21 @@ FixedTickSchedule 限制補跑，不放大物理步長。更新失敗明確回�
 | 近網一般第三球 | ThirdTouchTrajectoryTest，已接打包 | 左右後排／WS／Setter 實際觸球、越網、保留目標、已可過網／遠網不改，以及無解時維持正常觸網政策。 |
 | 發行回復 | ReleaseReplacementTest.ps1，已接打包 | 正常替換、舊 ZIP 鎖住及新 ZIP 鎖住失敗；不是所有 OS 故障注入。 |
 | 素材與發行 | PackagingSmokeTest、JAR／ZIP 清單，已接打包 | 隔離目錄驗證素材；無 Java Windows 人工驗收仍另列。 |
-| 效能 | RefactorBenchmark，手動入口 | 同機小型比較，不冒充 GPU、實體視窗或長時間壓測。 |
+| 繪圖 | RenderWarmupTest、PackagingSmokeTest，已接打包 | 驗證預熱、煙霧邊界與殘影、除錯框更新，以及 JAR 角色圖預載與鏡像像素。 |
+| 效能 | RefactorBenchmark、view.RenderBenchmark，手動入口 | 後者分開量測快照和離屏繪製。藍方場景含鏡像及連線提示，未包含傳輸、Swing 排隊或螢幕顯示。 |
+
+繪圖比較使用相同 JDK、字型、素材與基準程式，各版分別編譯到獨立目錄。以下以 `build/render` 為例。
+
+```powershell
+javac -encoding UTF-8 -d build/render Main.java tests/RenderBenchmark.java
+if ($LASTEXITCODE) { throw 'Compilation failed' }
+java '-Djava.awt.headless=true' -Xbatch -cp build/render view.RenderBenchmark pixels
+if ($LASTEXITCODE) { throw 'Pixel capture failed' }
+java '-Djava.awt.headless=true' -Xbatch -cp build/render view.RenderBenchmark
+if ($LASTEXITCODE) { throw 'Render benchmark failed' }
+```
+
+`pixels` 輸出固定場景每幀完整 ARGB 的 SHA-256，前後版本應逐行相同。效能模式各場景預熱 80 次、取樣 240 次，建議比較三個新 JVM 的中位數。耗時單位為 ms，`late` 計算超過單 tick 預算的樣本，`bytes` 為量測執行緒平均每次配置量，`gc` 為取樣期間全 JVM 回收次數。首次動作與開局準備另列。
 
 沒有 CI，未以文件要求冒充已啟用的自動檢查。
 
@@ -230,7 +264,7 @@ AI 初版 JAR 曾以 `javac -Xlint:all -encoding UTF-8 -cp release/HaiKyuu/app/H
 - `RallyContactHandler` 沿用原攔網反彈與計次，`GameModel.recordBlock` 同時觸發 `BlockTouchEffect`；不再因攔網清除軌跡。提示預設 30 幀，跟隨 MB 正上方置中顯示；整場重開或歸位鎖定清除。
 - Server 每 tick 依已確認的紅／藍攔網觸球送出可靠 `RED_BLOCK_CONTACT`／`BLUE_BLOCK_CONTACT`。Client 按事件 ID 去重並顯示，不能由按鍵或碰撞預測觸發；新增事件使 UDP 協定升為 12。一般快照不重啟提示計時。
 - RenderFrame 擷取提示可見性，GameRenderer 在世界鏡像完成後交給 PlayerRenderer 畫字，保持文字正常方向、隊伍顏色及角色平滑位置；不依賴除錯框顯示開關。
-- MB 起跳模式維持依本隊第一球觸球狀態決定。過網清除觸球紀錄後、下一次一般接球前，雙方可能同時攔網待命；球心在網子中心不是直接切換條件，空中動作不中途切換。
+- MB 在地面按鍵時選擇起跳動作，空中不切換。正常來回的貼網第一球依第 16 節判斷。
 
 本次 v1.2.0 驗證：2026-11-06，JDK 21.0.10，`build-release.bat --no-pause` 退出碼 0、編譯零警告；基本遊戲、AI 對戰、Launcher、NetworkSyncTest、架構、發行回復及 39 張素材檢查通過。新增案例驗證攔網保留軌跡與落地煙霧、兩隊提示的顏色／鏡像位置／存續時間／R 清理，以及可靠事件亂序、去重和 RESET 清理；無背景連線的基本測試仍使用記憶體傳輸。
 
@@ -262,3 +296,20 @@ AI 初版 JAR 曾以 `javac -Xlint:all -encoding UTF-8 -cp release/HaiKyuu/app/H
 - 驗證來源：Fix-lag，基準 fc77078 加本次未提交差異。全新 build/v121-verified 以 javac -Xlint:all -encoding UTF-8 編譯零警告，AGENTS 日常入口的 14 個 Java 測試及 ArchitectureTest 全部通過。新增 BlockReflectionTest 驗證方向、上下限、靜止球及鏡像，GameplayFlowTest 覆蓋兩側實際手框碰撞，既有頭框案例仍驗證慢球不強制加速。RenderWarmupTest 驗證準備不改模型，以及預熱前後判決／煙霧／鏡像的像素一致；兩項新測試已接入日常與打包入口，打包腳本語法檢查通過。
 - 效能證據：修正前獨立探針在 build/v121-first-landing-before.log；修正後三個獨立 JVM 的 build/v121-warmup-1.log 至 -3.log，首次 IN 分別為 1.162／1.272／1.742 ms，準備移至開局前約 287～306 ms。證明本機 headless 的首次判決繪圖尖峰降低，不代表完整畫面每幀都低於 16.7 ms，也不代表一般煙霧每幀成本已消除。編譯與回歸 log 為 build/v121-compile.log、build/v121-*.log。
 - 未重新打包 EXE／ZIP，未做真人 GUI、不同 DPI／顯示驅動及雙機區網實測；既有發行產物不會隨來源變更自動更新。
+## 16. MB 貼網第一球
+
+- A：人類操作與 AI 均可在正常來回中，以 MB 扣擊尚未被本隊接起的貼網第一球；對方發球尚未正常接起前不開放。仍用原 MB 動作鍵起跳、放開後再按擊球，成功算第一次觸球並保留原扣球鎖定。保留使用者手動短發參數，本次不升版、不修改攔網角度或 TOUCH OUT 機制。
+- 依使用者確認，一般貼網送球可在球心仍在對場或正好位於網心時提前起跳。只有球心嚴格進入本場且與攻擊框重疊才可擊球。對方主動扣球優先攔網。空中不切換攻擊與攔網。
+- Setter 第二球快配（站舉、跳舉）即使無人出手，球心尚在配球方或位於網心時，防守方 MB 起跳仍攔網。球心進入防守方半場後，仍在地面且能合法碰球的 MB 才可起跳反扣。
+- 其他一、二觸球只要 MB、WS 或後排仍能在球心過網前合法攻擊，防守方 MB 按鍵就攔網。全部失去機會時立即釋放優先權，不必等攻擊手落地。第三次一般送球不保留配球方的優先權。
+- `AttackReach.canAttackBeforeCrossing` 使用雙方更新前的場況，排除上一位觸球者及不合法的後排起跳。地面角色從目前站位檢查立即與延後起跳，WS 計入完整或剩餘助跑，空中角色只沿當前跳躍軌跡預測。每幀依實際站位重判，不推測未來改向或私有按鍵。相同場況下，先按鍵或紅藍更新順序不影響優先權。
+- `GameModel.canMbAttackFirstBall` 檢查正常來回、本隊零觸球、上一位觸球者與扣球鎖定。對手扣球由最後觸球方、對手扣球鎖定及最後觸球是否為攔網辨識，過網重設次數後仍可判斷。
+- `RallyContactHandler` 在實際快配時記錄 `lastTouchWasQuickSet`。它隨最後觸球方保留到下一觸或新球，網心清除計次時仍有效。UDP 13 的即時快照與可靠事件皆傳送此欄位，Client 依同一規則預測起跳，碰撞與球速由 Server 裁決。
+- `QuickAttacker.firstBallAttackWindow` 逐幀預測起跳後可合法接觸的首末幀，預留放開再按的時間。預測共用實際網子與攻擊框幾何，至碰網或落地停止，不預知其他球員的觸球。不可達時同鍵仍為攔網。正式命中由 `RallyContactHandler` 確認。
+- `FirstBallAttackPlanner` 可在過網前開始原難度的進攻反應計時。它透過 `AttackOptions` 搜尋交會期間的安全球路，首次進框無解時可等後續機會。若對方在 MB 起跳後才扣球，隊友恢復防守，MB 保持原動作。
+- AiMatchLearning 對實際第一球攻擊清除舊舉球情境，記錄第一球／UNKNOWN 節奏；其出手不是一般接球，也不是攔網預判。既有自身進攻學習仍僅採第二／第三球樣本。
+- `MbFirstBallAttackTest` 驗證左右兩側的提前起跳、網心禁打、撞網、發球限制、扣球優先攔網及 AI 延後出手。`NetworkSyncTest` 驗證快照往返後的起跳判斷與命中同步，Client 預測不自行揮臂、計次或改動球。兩項測試均已接入日常及打包入口，另由 `GameplayFlowTest` 和 AI 測試涵蓋相關回歸。
+
+初版驗證紀錄（dev 5c76c0e 加當時的未提交差異與短發球調整）
+
+- 全新 build/mb-first-final 以 javac -Xlint:all -encoding UTF-8 編譯零警告，AGENTS 日常入口 15 項 Java 測試與 ArchitectureTest 全部退出碼 0；打包腳本語法檢查通過。兩側入門／普通／專家各 12 個固定種子，在指定可達、無主動對手攔網的場景均完成實際第一球扣擊，不等於真人得分率。log 為 build/mb-first-final-compile.log、build/mb-first-final-*.log。未重建 EXE／ZIP，未做實體 GUI／雙機區網驗收，未 commit 或 push。

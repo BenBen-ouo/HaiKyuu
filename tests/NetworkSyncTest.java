@@ -2,6 +2,10 @@ package network;
 
 import java.net.InetAddress;
 import java.net.SocketException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import network.TimingDiagnostics.Metric;
+import network.TimingDiagnostics.Mode;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashSet;
@@ -32,6 +36,9 @@ public final class NetworkSyncTest {
         testMotionSnapshotKeepsAnimationAlive();
         testAuthoritativeAttackSwingSnapshot();
         testMbSnapshotReconcilesActionAndAsset();
+        testMbFirstBallAttackSnapshot();
+        testMbEarlyJumpPrediction();
+        testQuickSetPrediction();
         testAirSetInputAndSnapshotAnimation();
         testJumpServeInputAndTossEvent();
         testRemoteInterpolationStopsAfterBoundedExtrapolation();
@@ -45,6 +52,9 @@ public final class NetworkSyncTest {
         testConnectionTimeouts();
         testDiagnosticFailureDisablesQueue();
         testSnapshotArrivalAndApplyTiming();
+        testDiagnosticOutput();
+        testDiagnosticRotation();
+        testDiagnosticBacklog();
         testServerCloseBeforeRun();
         if (args.length > 0 && "loopback".equals(args[0])) {
             testLocalLoopback();
@@ -78,7 +88,7 @@ public final class NetworkSyncTest {
     private static void testTypedRallyContactSnapshot() throws Exception {
         var red = new model.rally.RallyContactSnapshot.TeamContacts(2, 1, true, true, false, true);
         var blue = new model.rally.RallyContactSnapshot.TeamContacts(0, 2, false, false, true, false);
-        var contacts = new model.rally.RallyContactSnapshot(red, blue, false, true, true);
+        var contacts = new model.rally.RallyContactSnapshot(red, blue, false, true, false, true);
         GameModel authoritative = new GameModel();
         authoritative.applyNetworkRallyContactState(contacts);
         check(authoritative.captureRallyContacts().equals(contacts),
@@ -222,6 +232,135 @@ public final class NetworkSyncTest {
                         "左右 WS／後排的成功空中舉球動畫與碰球均等待 Server 確認");
             }
         }
+    }
+
+    private static void testMbFirstBallAttackSnapshot() throws Exception {
+        for (boolean red : new boolean[]{true, false}) {
+            var server = new GameModel();
+            server.getServeHandler().setRedServing(!red);
+            server.getServeHandler().setWaitingForServe(false);
+            var own = red ? server.redTeam : server.blueTeam;
+            var other = red ? server.blueTeam : server.redTeam;
+            server.recordRegularHit(red, own.backPlayer);
+            server.recordRegularHit(!red, other.backPlayer);
+            server.ball.x = red ? 590 : 610; server.ball.y = 300;
+            server.ball.vx = server.ball.vy = 0; server.ball.syncPreviousPosition();
+            var press = new model.ControlInput(); press.mbActionPressed = true;
+            server.update(red ? press : new model.ControlInput(), red ? new model.ControlInput() : press);
+            server.update(new model.ControlInput(), new model.ControlInput());
+            for (int tick = 0; tick < 70 && server.getHitCount(red) == 0; tick++)
+                server.update(red ? press : new model.ControlInput(), red ? new model.ControlInput() : press);
+            check(server.getHitCount(red) == 1 && server.isAttackLocked(red), "Server 確實完成 MB 第一球扣擊");
+            var decoded = snapshot(1, 0, Packet.WorldSnapshot.from(server, 0)).snapshot;
+            var client = new GameModel();
+            decoded.rallyContacts.applyTo(client);
+            decoded.redTeam.applyMotionTo(client.redTeam);
+            decoded.blueTeam.applyMotionTo(client.blueTeam);
+            var mb = (red ? client.redTeam : client.blueTeam).quickAttacker;
+            check(client.getHitCount(red) == 1 && client.isAttackLocked(red)
+                            && mb.getAction() == PlayerAction.ATTACK_SWING && mb.assetName.equals(own.quickAttacker.assetName),
+                    "既有快照完整同步第一觸球、攻擊鎖定與揮臂圖片，不新增輸入 bit");
+        }
+    }
+
+    private static void testMbEarlyJumpPrediction() throws Exception {
+        for (boolean red : new boolean[]{true, false}) {
+            for (boolean spike : new boolean[]{false, true}) {
+                var server = new GameModel();
+                server.getServeHandler().setRedServing(!red);
+                server.getServeHandler().setWaitingForServe(false);
+                var own = red ? server.redTeam : server.blueTeam;
+                var other = red ? server.blueTeam : server.redTeam;
+                server.recordRegularHit(red, own.backPlayer);
+                server.recordRegularHit(!red, other.backPlayer);
+                if (spike) {
+                    server.lockAttack(!red);
+                    server.recordHit(!red, other.wingSpiker);
+                }
+                server.ball.x = model.GameConfig.NET_X + (red ? 4 : -4);
+                server.ball.y = 415;
+                server.ball.vx = red ? -4 : 4;
+                server.ball.vy = 3;
+                server.ball.syncPreviousPosition();
+                checkMbPrediction(server, red, spike ? PlayerAction.BLOCK : PlayerAction.ATTACK_READY);
+            }
+            for (int elapsed : new int[]{0, 3, 6}) {
+                var server = new GameModel();
+                server.getServeHandler().setRedServing(!red);
+                server.getServeHandler().setWaitingForServe(false);
+                var other = red ? server.blueTeam : server.redTeam;
+                server.recordRegularHit(red, (red ? server.redTeam : server.blueTeam).backPlayer);
+                server.recordRegularHit(!red, other.backPlayer);
+                server.recordRegularHit(!red, other.setter);
+                // WS 尚未助跑、已開始助跑、錯過助跑時間，均使用快照可見的站位與動作。
+                var block = new TeamInput();
+                block.mbActionPressed = true;
+                other.quickAttacker.update(block);
+                server.ball.x = model.GameConfig.NET_X + (red ? 127 : -127);
+                server.ball.y = 515;
+                server.ball.vx = red ? -3 : 3;
+                server.ball.vy = -6.5;
+                server.ball.syncPreviousPosition();
+                for (int i = 0; i < elapsed; i++) {
+                    var approach = new TeamInput();
+                    approach.wingActionPressed = elapsed == 3 && i == 0;
+                    server.update(red ? new TeamInput() : approach, red ? approach : new TeamInput());
+                }
+                checkMbPrediction(server, red, elapsed == 6 ? PlayerAction.ATTACK_READY : PlayerAction.BLOCK);
+            }
+        }
+    }
+
+    private static void testQuickSetPrediction() throws Exception {
+        for (boolean red : new boolean[]{true, false}) {
+            for (int wait = 0; wait <= 2; wait++) {
+                var server = new GameModel();
+                server.getServeHandler().setRedServing(!red);
+                server.getServeHandler().setWaitingForServe(false);
+                var attack = red ? server.blueTeam : server.redTeam;
+                server.recordRegularHit(red, (red ? server.redTeam : server.blueTeam).backPlayer);
+                server.recordRegularHit(!red, attack.backPlayer);
+                server.ball.x = attack.setter.hitBox.getCenterX();
+                server.ball.y = attack.setter.hitBox.getCenterY() - 10;
+                server.ball.syncPreviousPosition();
+                var set = new TeamInput();
+                set.spikeShort = true;
+                new model.rally.RallyContactHandler(server).collideTeam(attack, !red, set);
+                var client = new GameModel();
+                event(1, Packet.EventType.SETTER_CONTACT, Packet.CompactState.from(server)).state.applyToForClient(client);
+                check(client.captureRallyContacts().lastTouchWasQuickSet()
+                        && client.captureRallyContacts().equals(server.captureRallyContacts()), "快配經可靠事件還原");
+
+                // 固定在可達的網前、網心、過網三幀，網心的觸球次數已歸零。
+                server.ball.x = model.GameConfig.NET_X + (red ? 2 : -2);
+                server.ball.y = 370;
+                server.ball.vx = red ? -2 : 2;
+                server.ball.vy = 0;
+                server.ball.syncPreviousPosition();
+                for (int i = 0; i < wait; i++) server.update(new TeamInput(), new TeamInput());
+                checkMbPrediction(server, red, wait < 2 ? PlayerAction.BLOCK : PlayerAction.ATTACK_READY);
+            }
+        }
+    }
+
+    private static void checkMbPrediction(GameModel server, boolean red, PlayerAction expected) throws Exception {
+        var snapshot = snapshot(1, 0, Packet.WorldSnapshot.from(server, 0)).snapshot;
+        var client = new GameModel();
+        client.getServeHandler().setWaitingForServe(false);
+        snapshot.ball.applyTo(client.ball);
+        snapshot.rallyContacts.applyTo(client);
+        snapshot.redTeam.applyMotionTo(client.redTeam);
+        snapshot.blueTeam.applyMotionTo(client.blueTeam);
+        var press = Packet.decodeInput(Packet.INPUT_MB_ACTION);
+        client.updateForNetworkPrediction(press, red);
+        server.update(red ? press : new TeamInput(), red ? new TeamInput() : press);
+        var predicted = (red ? client.redTeam : client.blueTeam).quickAttacker;
+        var actual = (red ? server.redTeam : server.blueTeam).quickAttacker;
+        check(predicted.getAction() == expected && actual.getAction() == expected,
+                "左右快照往返後，Client 與 Server 的攻擊優先權一致 " + expected);
+        check(client.ball.x == snapshot.ball.x && client.ball.y == snapshot.ball.y
+                && client.getHitCount(red) == 0 && !client.isAttackLocked(red),
+                "提前起跳預測不推進權威球或預判觸球");
     }
 
     private static void testBlockJumpCountSnapshot() throws Exception {
@@ -763,15 +902,14 @@ public final class NetworkSyncTest {
     private static void testDiagnosticFailureDisablesQueue() throws Exception {
         var messages = new java.util.concurrent.atomic.AtomicInteger();
         var closed = new java.util.concurrent.atomic.AtomicBoolean();
-        java.io.Writer failedWriter = new java.io.Writer() {
-            @Override public void write(char[] chars, int start, int length) throws java.io.IOException {
+        DiagnosticLog.Sink failedWriter = new DiagnosticLog.Sink() {
+            @Override public void write(String block) throws java.io.IOException {
                 throw new java.io.IOException("test failure");
             }
-            @Override public void flush() {}
             @Override public void close() { closed.set(true); }
         };
-        try (DiagnosticLog log = new DiagnosticLog(new java.io.BufferedWriter(failedWriter),
-                message -> messages.incrementAndGet())) {
+        try (DiagnosticLog log = new DiagnosticLog(failedWriter,
+                message -> messages.incrementAndGet(), new TimingStats(Mode.SUMMARY, System.nanoTime()))) {
             log.record("fail");
             long deadline = System.nanoTime() + 2_000_000_000L;
             while (log.isAvailable() && System.nanoTime() < deadline) Thread.sleep(1);
@@ -895,33 +1033,153 @@ public final class NetworkSyncTest {
         check(condition.getAsBoolean(), "Client 在期限內處理注入的資料");
     }
 
-    /** 不建立 socket；保留阻塞接收、封包編碼及關閉解除阻塞的實際傳輸語意。 */
     private static void testSnapshotArrivalAndApplyTiming() {
-        var messages = new java.util.ArrayList<String>();
-        var timing = new SnapshotTiming(messages::add);
+        var timing = new TimingStats(Mode.SUMMARY, 0);
         timing.received(1, 100, 1_000_000);
         timing.applied(1, 100, 1_000_000, 5_000_000);
         timing.received(2, 101, 17_000_000);
         timing.received(3, 102, 34_000_000);
         timing.applied(3, 102, 34_000_000, 100_000_000);
-        check(messages.stream().noneMatch(s -> s.startsWith("snapshot receive gap")),
-                "封包持續抵達時，不將更新延遲誤報成收包間隔");
-        check(messages.stream().anyMatch(s -> s.startsWith("snapshot apply gap 95.00"))
-                        && messages.stream().anyMatch(s -> s.startsWith("snapshot receive-to-apply 66.00")),
-                "套用間隔與接收後等待分別記錄");
-        int beforeRestore = messages.size();
         timing.applied(3, 102, 34_000_000, 150_000_000);
-        check(messages.size() == beforeRestore, "同一快照恢復位置不重設新快照診斷");
+        String first = timing.take(151_000_000).format(false);
+        check(first.contains("snapshot receive gap count=2") && first.contains("maxMs=17.00 slow=0"),
+                "收包正常，不能將更新延遲誤報成收包間隔");
+        check(first.contains("snapshot apply gap count=1 avgMs=95.00")
+                        && first.contains("maxMs=66.00 slow=1 peakSequence=3 serverTick=102"),
+                "套用間隔與等待分開，重套同一份位置不重設時間");
         timing.received(4, 103, 200_000_000);
         timing.applied(4, 103, 200_000_000, 201_000_000);
-        check(messages.stream().anyMatch(s -> s.startsWith("snapshot receive gap 166.00")),
-                "真正的收包間隔有獨立紀錄");
+        String next = timing.take(300_000_000).format(false);
+        check(next.contains("snapshot receive gap count=1 avgMs=166.00")
+                        && next.contains("snapshot apply gap count=1 avgMs=101.00"),
+                "跨摘要仍保留真正的收包與套用間隔");
         timing.received(5, 104, 5_100_000_000L);
         timing.applied(5, 104, 5_100_000_000L, 5_101_000_000L);
-        check(messages.stream().anyMatch(s -> s.contains("received=5 applied=4")),
-                "定期計數能辨識收到但被較新快照取代的更新");
+        check(timing.take(5_200_000_000L).format(true).contains("received=5 applied=4"),
+                "累計數量保留 latest-only 合併差異");
+        timing.received(8, 107, 5_210_000_000L);
+        timing.received(7, 106, 5_220_000_000L);
+        timing.received(8, 107, 5_230_000_000L);
+        check(timing.take(6_230_000_000L).format(false).contains(
+                "sequenceGaps=2 outOfOrder=1 repeatedHighest=1 receiveAgeMs=1000.00"),
+                "跳號、較舊序號與重複最高序號分開統計");
+        check(timing.take(7_230_000_000L).format(false).contains("receiveAgeMs=2000.00"),
+                "沒有下一個封包仍可看出中斷時間");
     }
 
+    private static Path diagnosticTestRoot() throws Exception {
+        return Files.createTempDirectory(Files.createDirectories(Path.of("build")), "timing-test-");
+    }
+
+    private static void testDiagnosticOutput() throws Exception {
+        Path root = diagnosticTestRoot();
+        Path config = root.resolve("diagnostics.properties");
+        Path logs = root.resolve("diagnostics");
+        check(TimingDiagnostics.readMode(config, "host") == Mode.SUMMARY
+                && TimingDiagnostics.readMode(config, "server") == Mode.SUMMARY
+                && TimingDiagnostics.readMode(config, "ai") == Mode.OFF, "各模式的診斷預設值");
+        TimingDiagnostics.start(root, "local");
+        check(TimingDiagnostics.stats() == null && !Files.exists(logs), "OFF 不建立診斷檔");
+        Files.writeString(config, "\uFEFFlocal=DETAILED\nnetwork=OFF\n");
+        check(TimingDiagnostics.readMode(config, "client") == Mode.OFF, "可關閉網路診斷");
+        try {
+            TimingDiagnostics.start(root, "ai");
+            check(TimingDiagnostics.beginDetail() != 0, "本地可手動開啟詳細診斷");
+            for (int i = 1; i <= 20; i++) TimingDiagnostics.sample(Metric.PAINT, i * 1_000_000L);
+            long tickNanos = 1_000_000_000L / model.GameConfig.TICKS_PER_SECOND;
+            TimingDiagnostics.sample(Metric.PAINT_GAP, tickNanos + 1);
+            TimingDiagnostics.sample(Metric.PAINT_GAP, tickNanos * 2);
+            TimingDiagnostics.record("test event");
+        } finally {
+            TimingDiagnostics.close();
+            TimingDiagnostics.close();
+        }
+        String output;
+        try (var files = Files.newDirectoryStream(logs, "timing-ai-*.log")) {
+            output = Files.readString(files.iterator().next());
+        }
+        check(output.contains("test event") && output.contains("final seconds=")
+                        && output.contains("paintFPS=") && output.contains("paints=20")
+                        && output.contains("paint count=20 avgMs=10.50 p95Ms=19.00 maxMs=20.00")
+                        && output.indexOf("paint count=") == output.lastIndexOf("paint count="),
+                "相同項目合併，P95 採最近秩，關閉時排清事件與摘要");
+        check(output.lines().anyMatch(line -> line.contains("paint gap count=2") && line.endsWith("slow=1")),
+                "略高於一幀的排程誤差不算長間隔，跨兩幀則計入");
+        Files.writeString(config, "network=SUMMARY\n");
+        try {
+            TimingDiagnostics.start(root, "client");
+            check(TimingDiagnostics.beginDetail() == 0 && TimingDiagnostics.begin() != 0, "摘要跳過詳細計時");
+            var clock = new java.util.concurrent.atomic.AtomicLong();
+            try (GameClient client = new GameClient(new GameModel(), "memory", new MemoryTransport(), clock::get)) {
+                clock.set(500_000_000L);
+                client.update(new TeamInput(), false, false);
+            }
+        } finally {
+            TimingDiagnostics.close();
+        }
+        try (var files = Files.newDirectoryStream(logs, "timing-client-*.log")) {
+            String clientLog = Files.readString(files.iterator().next());
+            check(clientLog.contains("HELLO_RETRY=1") && !clientLog.contains("memory"),
+                    "重送統計排除首次發送及端點");
+        }
+        check(Thread.getAllStackTraces().keySet().stream().noneMatch(t -> t.getName().equals("haikyuu-timing-log")
+                && t.isAlive()), "診斷執行緒已結束");
+    }
+
+    private static void testDiagnosticRotation() throws Exception {
+        Path root = diagnosticTestRoot();
+        Path unrelated = root.resolve("timing-client-20261201-010000-" + java.util.UUID.randomUUID() + ".log");
+        Files.writeString(unrelated, "keep this");
+        String block = "測".repeat(100);
+        try (var active = new DiagnosticFiles(root, "host", Mode.SUMMARY, 520, 1040);
+             var rotating = new DiagnosticFiles(root, "client", Mode.SUMMARY, 520, 1040)) {
+            active.write(block);
+            for (int i = 0; i < 5; i++) rotating.write(block + i);
+            long total = 0;
+            int count = 0;
+            try (var files = Files.newDirectoryStream(root, "timing-*.log")) {
+                for (Path file : files) {
+                    if (file.equals(unrelated)) continue;
+                    long bytes = Files.size(file);
+                    String log = Files.readString(file);
+                    check(bytes <= 520 && log.contains("schema=3") && log.contains(block), "按 UTF-8 位元組輪替並重寫檔頭");
+                    check(log.contains("role=host") || log.contains(block + 4), "保護寫入中的舊檔，保留最新紀錄");
+                    total += bytes;
+                    count++;
+                }
+            }
+            check(count == 2 && total <= 1040 && Files.readString(unrelated).equals("keep this"),
+                    "僅清理遊戲產生的已關閉檔案");
+        }
+    }
+
+    private static void testDiagnosticBacklog() throws Exception {
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var output = new StringBuilder();
+        var sink = new DiagnosticLog.Sink() {
+            public void write(String block) throws java.io.IOException {
+                started.countDown();
+                try {
+                    if (!release.await(3, java.util.concurrent.TimeUnit.SECONDS)) throw new java.io.IOException("test timeout");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException(e);
+                }
+                output.append(block);
+            }
+            public void close() {}
+        };
+        try (var log = new DiagnosticLog(sink, System.err::println, new TimingStats(Mode.SUMMARY, System.nanoTime()))) {
+            check(started.await(2, java.util.concurrent.TimeUnit.SECONDS), "啟動背景寫入");
+            for (int i = 0; i < 10_000; i++) log.record("event");
+            release.countDown();
+        }
+        check(output.toString().contains("droppedEvents=") && output.toString().contains("final seconds="),
+                "滿載不等待磁碟，統計捨棄數量並完成收尾");
+    }
+
+    /** 不建立 socket；保留阻塞接收、封包編碼及關閉解除阻塞的實際傳輸語意。 */
     private static final class MemoryTransport implements ClientTransport {
         private final Deque<UdpCodec.Decoded> incoming = new ArrayDeque<>();
         private boolean closed;

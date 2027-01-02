@@ -3,6 +3,7 @@ package view;
 import java.util.ArrayList;
 import java.util.List;
 import model.GameModel;
+import model.ball.BlockSurface;
 import model.effect.SpikeEffect;
 import model.player.HitBox;
 import model.player.Player;
@@ -31,10 +32,14 @@ public record RenderFrame(
         }
         players.add(capturePlayer(model.redTeam.backPlayer, network, false));
         players.add(capturePlayer(model.blueTeam.backPlayer, network, false));
-        List<TrailPoint> trail = model.spikeEffect.getTrailPoints().stream()
-                .map(point -> new TrailPoint(point.x, point.y, point.remainingFrames, point.maxFrames, point.isRedTeam))
-                .toList();
-        List<Smoke> smoke = model.spikeEffect.getSmokeParticles().stream().map(RenderFrame::captureSmoke).toList();
+        var points = model.spikeEffect.getTrailPoints();
+        List<TrailPoint> trail = points.isEmpty() ? List.of() : new ArrayList<>(points.size());
+        for (var point : points) {
+            trail.add(new TrailPoint(point.x, point.y, point.remainingFrames, point.maxFrames, point.isRedTeam));
+        }
+        var particles = model.spikeEffect.getSmokeParticles();
+        List<Smoke> smoke = particles.isEmpty() ? List.of() : new ArrayList<>(particles.size());
+        for (var particle : particles) smoke.add(captureSmoke(particle));
         var net = model.netHitBox;
         return new RenderFrame(players,
                 new BallImage(model.ball.x, model.ball.y, model.ball.radius, model.ball.rotationDegrees,
@@ -51,10 +56,13 @@ public record RenderFrame(
 
     private static PlayerImage capturePlayer(Player player, NetworkView network, boolean showBlockTouch) {
         Box regular = player.isDefaultHitBoxActive() ? Box.from(player.hitBox) : null;
-        Box block = null;
+        Hand block = null;
         Box head = null;
         if (player instanceof QuickAttacker mb) {
-            if (mb.isBlockHitBoxActive()) block = Box.from(mb.blockHitBox);
+            if (mb.isBlockHitBoxActive()) {
+                var box = mb.blockHitBox;
+                block = new Hand(box.getCenterX(), box.getCenterY(), box.surface());
+            }
             if (mb.isHeadBlockHitBoxActive()) head = Box.from(mb.headBlockHitBox);
         }
         var attack = player.attackHitBox;
@@ -81,8 +89,10 @@ public record RenderFrame(
     }
 
     public record PlayerImage(double x, double y, int width, int height, String assetName,
-            boolean mirrorImage, boolean redSide, Box regular, Box block, Box head, Box attack,
+            boolean mirrorImage, boolean redSide, Box regular, Hand block, Box head, Box attack,
             boolean showBlockTouch) {}
+
+    public record Hand(double centerX, double centerY, BlockSurface surface) {}
 
     public record Box(double x, double y, double width, double height,
             int arcWidth, int arcHeight, double rotationDegrees) {

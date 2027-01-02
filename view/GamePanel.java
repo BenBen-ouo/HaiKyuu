@@ -43,7 +43,11 @@ public final class GamePanel extends JPanel {
     private final transient GameRenderer renderer = new GameRenderer();
     private final transient NetworkStatusRenderer networkStatusRenderer = new NetworkStatusRenderer();
     private transient Thread gameLoop;
-    private transient volatile RenderFrame renderFrame;
+    // 快照和發布時間一起交給 EDT，避免新舊幀交錯而誤算等待時間。
+    private record PublishedFrame(RenderFrame frame, long publishedAt) {}
+    private transient volatile PublishedFrame published;
+    private transient long lastPaintStarted;
+    private transient PublishedFrame lastPainted;
 
     @java.io.Serial
     private void readObject(java.io.ObjectInputStream input) throws java.io.IOException {
@@ -58,7 +62,7 @@ public final class GamePanel extends JPanel {
         this.model = model;
         this.controller = controller;
         this.networkView = networkView;
-        this.renderFrame = RenderFrame.capture(model, networkView);
+        publishFrame();
         setPreferredSize(new Dimension(GameConfig.SCREEN_WIDTH, GameConfig.SCREEN_HEIGHT));
         setFocusable(true);
         setLayout(null);
@@ -105,29 +109,32 @@ public final class GamePanel extends JPanel {
         gameLoop.start();
     }
 
+    private void publishFrame() {
+        published = new PublishedFrame(RenderFrame.capture(model, networkView), TimingDiagnostics.begin());
+    }
+
     private void runGameLoop() {
         FixedTickSchedule schedule = new FixedTickSchedule(System.nanoTime(), GameConfig.TICKS_PER_SECOND);
 
         try {
             while (!Thread.currentThread().isInterrupted()) {
                 long lateNanos = System.nanoTime() - schedule.nextDeadlineNanos();
-                if (networkView != null && lateNanos >= 25_000_000L) {
-                    TimingDiagnostics.record("client game loop late "
-                            + String.format("%.2f", lateNanos / 1_000_000.0) + " ms");
+                TimingDiagnostics.sample(TimingDiagnostics.Metric.UPDATE_LATE, Math.max(0, lateNanos));
+                // 暫停時保留最後一份快照。按鈕、視窗露出等 Swing 事件仍可要求重繪。
+                if (networkView != null || !controller.isPaused()) {
+                    long updateStarted = TimingDiagnostics.begin();
+                    long controllerStarted = TimingDiagnostics.beginDetail();
+                    controller.update();
+                    TimingDiagnostics.end(TimingDiagnostics.Metric.CONTROLLER, controllerStarted);
+                    long captureStarted = TimingDiagnostics.beginDetail();
+                    publishFrame();
+                    TimingDiagnostics.end(TimingDiagnostics.Metric.CAPTURE, captureStarted);
+                    TimingDiagnostics.end(TimingDiagnostics.Metric.UPDATE, updateStarted);
+                    repaint();
                 }
-                long updateStarted = System.nanoTime();
-                controller.update();
-                if (networkView != null) TimingDiagnostics.recordIfSlow("client controller update", updateStarted, 10);
-                long captureStarted = System.nanoTime();
-                renderFrame = RenderFrame.capture(model, networkView);
-                if (networkView != null) TimingDiagnostics.recordIfSlow("render snapshot capture", captureStarted, 10);
-                if (networkView != null) {
-                    TimingDiagnostics.recordIfSlow("client update", updateStarted, 25);
-                }
-                repaint();
 
                 if (schedule.completeTick(System.nanoTime())) {
-                    TimingDiagnostics.record("client catch-up limit reached");
+                    TimingDiagnostics.count(TimingDiagnostics.Counter.UPDATE_CATCH_UP);
                 }
                 sleepUntil(schedule.nextDeadlineNanos());
             }
@@ -160,22 +167,32 @@ public final class GamePanel extends JPanel {
 
     @Override
     protected void paintComponent(Graphics graphics) {
-        long paintStarted = System.nanoTime();
+        long paintStarted = TimingDiagnostics.begin();
+        long backgroundStarted = TimingDiagnostics.beginDetail();
         super.paintComponent(graphics);
-        TimingDiagnostics.recordIfSlow("paint background", paintStarted, 5);
+        TimingDiagnostics.end(TimingDiagnostics.Metric.BACKGROUND, backgroundStarted);
+        PublishedFrame selected = published;
+        if (paintStarted != 0) {
+            if (lastPaintStarted != 0) {
+                TimingDiagnostics.sample(TimingDiagnostics.Metric.PAINT_GAP, paintStarted - lastPaintStarted);
+            }
+            if (selected != lastPainted && selected.publishedAt() != 0) {
+                TimingDiagnostics.sample(TimingDiagnostics.Metric.FRAME_WAIT, System.nanoTime() - selected.publishedAt());
+                lastPainted = selected;
+            }
+            lastPaintStarted = paintStarted;
+        }
         Graphics2D g = (Graphics2D) graphics.create();
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            RenderFrame frame = renderFrame;
+            RenderFrame frame = selected.frame();
             renderer.render(g, frame);
-            long overlayStarted = System.nanoTime();
+            long overlayStarted = TimingDiagnostics.beginDetail();
             networkStatusRenderer.draw(g, frame.connection());
-            TimingDiagnostics.recordIfSlow("paint overlay", overlayStarted, 5);
+            TimingDiagnostics.end(TimingDiagnostics.Metric.OVERLAY, overlayStarted);
         } finally {
             g.dispose();
         }
-        if (networkView != null) {
-            TimingDiagnostics.recordIfSlow("client paint", paintStarted, 25);
-        }
+        TimingDiagnostics.end(TimingDiagnostics.Metric.PAINT, paintStarted);
     }
 }

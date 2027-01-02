@@ -6,6 +6,8 @@ package model.player;
 
 import model.GameConfig;
 import model.TeamInput;
+import model.ball.BlockSurface;
+import model.ball.NetHitBox;
 
 public final class Team {
     private static final double RECEIVE_HITBOX_RED_X = 30;
@@ -26,8 +28,12 @@ public final class Team {
     private static final double BLOCK_HITBOX_Y = 18;
     private static final double BLOCK_HITBOX_WIDTH = 8;
     private static final double BLOCK_HITBOX_HEIGHT = 47;
-    private static final int BLOCK_HITBOX_ARC = 5;
     private static final double BLOCK_HITBOX_ROTATION = 30;
+    // 手掌中點偏離直線的像素數，正值朝對手凸出，負值內凹。兩項彎曲量都設 0 即為直掌。
+    private static final double BLOCK_HITBOX_CURVATURE = 2.0;
+    // 指尖相對直線往己方收回的像素數，以及彎曲區占中心線的比例 (0, 1]。
+    private static final double BLOCK_HITBOX_TIP_CURVATURE = 1.5;
+    private static final double BLOCK_HITBOX_TIP_RATIO = 0.30;
     // 攔網 block1 頭部圓框：可平移圓心、調整半徑；藍隊自動鏡像。
     private static final double BLOCK_HEAD_CENTER_RED_X = 50;
     private static final double BLOCK_HEAD_CENTER_Y = 39;
@@ -45,6 +51,10 @@ public final class Team {
     public boolean redSide;
 
     public Team(boolean redSide) {
+        this(redSide, new NetHitBox());
+    }
+
+    public Team(boolean redSide, NetHitBox netHitBox) {
         this.redSide = redSide;
 
         double baseY = GameConfig.PLAYER_BASE_Y;
@@ -58,7 +68,7 @@ public final class Team {
         if (redSide) {
             backPlayer = new BackPlayer("player 1 back.png", baseX + GameConfig.RED_BACK_OFFSET_X, baseY, true);
             setter = new Setter("player 1 S.png", baseX + GameConfig.RED_SETTER_OFFSET_X, baseY, true);
-            quickAttacker = new QuickAttacker("player 1 MB.png", baseX + GameConfig.RED_QUICK_OFFSET_X, baseY, true);
+            quickAttacker = new QuickAttacker("player 1 MB.png", baseX + GameConfig.RED_QUICK_OFFSET_X, baseY, true, netHitBox);
             wingSpiker = new WingSpiker("player 1 WS.png", baseX + GameConfig.RED_WING_OFFSET_X, baseY, true);
 
             double redMinX = GameConfig.WORLD_LEFT;
@@ -68,7 +78,7 @@ public final class Team {
         } else {
             backPlayer = new BackPlayer("player 2 back.png", baseX + GameConfig.BLUE_BACK_OFFSET_X, baseY, false);
             setter = new Setter("player 2 S.png", baseX + GameConfig.BLUE_SETTER_OFFSET_X, baseY, false);
-            quickAttacker = new QuickAttacker("player 2 MB.png", baseX + GameConfig.BLUE_QUICK_OFFSET_X, baseY, false);
+            quickAttacker = new QuickAttacker("player 2 MB.png", baseX + GameConfig.BLUE_QUICK_OFFSET_X, baseY, false, netHitBox);
             wingSpiker = new WingSpiker("player 2 WS.png", baseX + GameConfig.BLUE_WING_OFFSET_X, baseY, false);
 
             double blueMinX = netX - playerNetOverlap;
@@ -86,6 +96,11 @@ public final class Team {
             player.minX = min;
             player.maxX = max;
         }
+    }
+
+    static BlockSurface handSurface(double width, double height, double rotationDegrees) {
+        return new BlockSurface(width, height, rotationDegrees,
+                BLOCK_HITBOX_CURVATURE, BLOCK_HITBOX_TIP_CURVATURE, BLOCK_HITBOX_TIP_RATIO);
     }
 
     private void setupHitBoxes() {
@@ -113,7 +128,7 @@ public final class Team {
                 SETTER_HITBOX_ARC, SETTER_HITBOX_ARC, 0);
         quickAttacker.blockHitBox.set(blockX, BLOCK_HITBOX_Y,
                 BLOCK_HITBOX_WIDTH, BLOCK_HITBOX_HEIGHT,
-                BLOCK_HITBOX_ARC, BLOCK_HITBOX_ARC,
+                0, 0,
                 rotationDirection * BLOCK_HITBOX_ROTATION);
         quickAttacker.headBlockHitBox.setCircle(
                 redSide ? BLOCK_HEAD_CENTER_RED_X : GameConfig.PLAYER_IMAGE_WIDTH - BLOCK_HEAD_CENTER_RED_X,

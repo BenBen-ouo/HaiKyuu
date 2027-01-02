@@ -93,6 +93,7 @@ final class NetworkStateCodec {
         out.writeInt(state.blueLastHitterIndex);
         out.writeByte(state.lastHitTeamCode);
         out.writeBoolean(state.lastTouchWasBlock);
+        out.writeBoolean(state.lastTouchWasQuickSet);
         out.writeBoolean(state.serveReceptionComplete);
         out.writeBoolean(state.redSetterTouched);
         out.writeBoolean(state.blueSetterTouched);
@@ -113,6 +114,8 @@ final class NetworkStateCodec {
         int lastTeamCode = in.readByte();
         require(isNullableBoolean(lastTeamCode), "Invalid contact owner");
         boolean block = in.readBoolean();
+        boolean quickSet = in.readBoolean();
+        require(!quickSet || (!block && Packet.decodeNullableBoolean(lastTeamCode) != null), "Invalid quick set");
         boolean reception = in.readBoolean();
         boolean redSetter = in.readBoolean();
         boolean blueSetter = in.readBoolean();
@@ -125,7 +128,7 @@ final class NetworkStateCodec {
         Packet.RallyContactState state = new Packet.RallyContactState(new RallyContactSnapshot(
                 new RallyContactSnapshot.TeamContacts(redCount, redHitter, redSetter, redSetterFirst, redBlock, redAttackLocked),
                 new RallyContactSnapshot.TeamContacts(blueCount, blueHitter, blueSetter, blueSetterFirst, blueBlock, blueAttackLocked),
-                Packet.decodeNullableBoolean(lastTeamCode), block, reception));
+                Packet.decodeNullableBoolean(lastTeamCode), block, quickSet, reception));
         require(state.redHitCount >= 0 && state.redHitCount <= 4
                 && state.blueHitCount >= 0 && state.blueHitCount <= 4, "Invalid contact count");
         require(state.redLastHitterIndex >= -1 && state.redLastHitterIndex < PLAYERS_PER_TEAM

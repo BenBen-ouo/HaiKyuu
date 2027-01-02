@@ -270,6 +270,8 @@ final class DefensePlanner {
     }
 
     private void block(AiObservation o, ControlInput input, int tick, AiDifficulty difficulty, OpponentHabits habits) {
+        // 同鍵在可達的一般來球會變成攻擊起跳，無安全球路時交給接球防守。
+        if (o.mbFirstBallWindow().reachable()) return;
         if (!o.receptionComplete() || o.opponentTouches() == 0 || o.blockUsed()) return;
         if (!receptionApexPassed) return;
         if (difficulty.defense() < AiTuning.MIN_REPEAT_BLOCK_DEFENSE

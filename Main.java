@@ -18,6 +18,7 @@ import network.GameServer;
 import network.NetworkAddress;
 import network.NetworkView;
 import network.TimingDiagnostics;
+import view.AssetLoader;
 import view.GamePanel;
 import view.LauncherPanel;
 import view.MatchDisplay;
@@ -33,6 +34,7 @@ public class Main {
 
         SwingUtilities.invokeLater(() -> {
             MatchDisplay.prepareFonts();
+            AssetLoader.preloadGameImages();
             if (args.length > 0 && "local".equalsIgnoreCase(args[0])) {
                 startLocalGame();
             } else if (args.length > 0 && "practice".equalsIgnoreCase(args[0])) {
@@ -119,7 +121,7 @@ public class Main {
     }
 
     private static String startClient(String hostIp, GameServer hostedServer, String title) {
-        TimingDiagnostics.start(hostedServer == null ? "client" : "host");
+        if (hostedServer == null) TimingDiagnostics.start("client");
         try {
             GameModel model = new GameModel();
             KeyboardController keyboard = new KeyboardController();
@@ -128,6 +130,7 @@ public class Main {
             showWindow(model, keyboard, controller, client, hostedServer, title);
             return null;
         } catch (IOException exception) {
+            TimingDiagnostics.close();
             return "無法建立 UDP Client：" + exception.getMessage();
         }
     }
@@ -142,6 +145,7 @@ public class Main {
     }
 
     private static void startLocalGame() {
+        TimingDiagnostics.start("local");
         GameModel model = new GameModel();
         KeyboardController keyboard = new KeyboardController();
         GameController controller = new GameController(model, keyboard);
@@ -150,6 +154,7 @@ public class Main {
     }
 
     private static void startAiGame(boolean playerRedSide, AiDifficulty difficulty) {
+        TimingDiagnostics.start("ai");
         GameModel model = new GameModel();
         KeyboardController keyboard = new KeyboardController();
         RuleBasedAi ai = new RuleBasedAi(!playerRedSide, difficulty);

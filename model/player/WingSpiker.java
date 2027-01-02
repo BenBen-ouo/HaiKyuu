@@ -11,11 +11,23 @@ public final class WingSpiker extends Player {
     private static final double APPROACH_SPEED = 8.0;
     private static final double RETURN_SPEED = 6.5;
     private static final int APPROACH_CYCLES = 2;
+    private static final int APPROACH_FRAMES = AnimationSequences.runDurationFrames(APPROACH_CYCLES);
 
-    public static int approachDurationFrames() { return AnimationSequences.runDurationFrames(APPROACH_CYCLES); }
+    public static int approachDurationFrames() { return APPROACH_FRAMES; }
     public static double returnSpeed() { return RETURN_SPEED; }
     // 啟動動畫的當幀尚未水平移動；其後才逐幀助跑。
     public static double approachDistance() { return APPROACH_SPEED * (approachDurationFrames() - 1); }
+
+    /** 助跑首幀原地啟動。其後依已移動距離推算，快照不必傳動畫內部計時。 */
+    int remainingApproachFrames() {
+        double remaining = (approachTakeoffX() - x) * directionTowardNet();
+        return Math.max(0, (int) Math.round(remaining / APPROACH_SPEED));
+    }
+
+    double approachTakeoffX() {
+        double startX = action == PlayerAction.RUN_APPROACH ? homeX : x;
+        return startX + directionTowardNet() * approachDistance();
+    }
 
     private final double homeX;
     private final DiveController diveController;
